@@ -283,3 +283,135 @@ def test_offline_worker_upgrade_preserves_frozen_v4(driver, archives, tmp_path, 
     assert snapshot() == before
     assert [unit.read_bytes() for unit in unit_paths] == old_units
     assert (root / "etc/publisher-state").read_text() == facts
+
+
+MISSING = (
+    "ActiveState=inactive\nControlGroup=\nControlPID=0\nJob=\n"
+    "LoadState=not-found\nMainPID=0\nRestart=no\nSubState=dead\n"
+    "Transient=no\nType=\n"
+)
+
+
+@pytest.fixture(scope="module")
+def generated_preinst(archives):
+    _, new = archives
+    control = subprocess.check_output(
+        ["dpkg-deb", "--ctrl-tarfile", str(new["worker"])], timeout=15
+    )
+    with tarfile.open(fileobj=io.BytesIO(control)) as archive:
+        return archive.extractfile("./preinst").read().decode()
+
+
+@pytest.mark.parametrize(
+    ("case", "allowed"),
+    [
+        ("observed", True),
+        ("simple", True),
+        ("loaded", True),
+        ("failed-publisher", True),
+        ("failed-signer", False),
+        ("omitted", False),
+        ("duplicate", False),
+        ("extra", False),
+        ("unknown-type", False),
+        ("main-pid", False),
+        ("control-pid", False),
+        ("job", False),
+        ("transient", False),
+        ("restart", False),
+        ("wrong-cgroup", False),
+        ("populated", False),
+        ("ambiguous-cgroup", False),
+        ("alias", False),
+        ("override", False),
+        ("drift", False),
+        ("upgrade", False),
+        ("simple-upgrade", False),
+        ("predecessor", False),
+        ("no-action", False),
+    ],
+)
+def test_generated_preinst_first_install(generated_preinst, tmp_path, case, allowed):
+    # Relocate the archive script's absolute probes into a scratch tree.
+    # The manager shim supplies read-only observations for the two exact units.
+    root = tmp_path / "root"
+    manager = tmp_path / "systemctl"
+    (root / "run/systemd/system").mkdir(parents=True)
+    publisher = "ap-worker-publisher.service"
+    signer = "ap-worker-publisher-signer.service"
+    mutations = {
+        "simple": ("Type=\n", "Type=simple\n"),
+        "simple-upgrade": ("Type=\n", "Type=simple\n"),
+        "omitted": ("Type=\n", ""),
+        "duplicate": ("Type=\n", "Type=\nType=\n"),
+        "extra": ("Type=\n", "Type=\nUnexpected=\n"),
+        "unknown-type": ("Type=\n", "Type=notify\n"),
+        "main-pid": ("MainPID=0", "MainPID=42"),
+        "control-pid": ("ControlPID=0", "ControlPID=42"),
+        "job": ("Job=\n", "Job=42\n"),
+        "transient": ("Transient=no", "Transient=yes"),
+        "restart": ("Restart=no", "Restart=always"),
+        "wrong-cgroup": ("ControlGroup=\n", "ControlGroup=/other.slice\n"),
+    }
+    state = MISSING.replace(*mutations[case]) if case in mutations else MISSING
+    states = {
+        "loaded": (FIELDS, FIELDS),
+        "failed-publisher": (FROZEN, FIELDS),
+        "failed-signer": (FIELDS, FROZEN),
+    }
+    first, second = states.get(case, (state, state))
+    (tmp_path / publisher).write_text(first)
+    (tmp_path / signer).write_text(second)
+    manager.write_text(
+        "#!/bin/sh\n"
+        'test "$1" = show && test "$2" = --all || exit 2\n'
+        'case "$4" in '
+        "ap-worker-publisher.service|ap-worker-publisher-signer.service) ;; "
+        " *) exit 2 ;; esac\n"
+        'cat "$PKG21_FIXTURE/$4"\n'
+        'if test "$PKG21_CASE" = drift && test ! -e "$PKG21_FIXTURE/seen"; then\n'
+        '  touch "$PKG21_FIXTURE/seen"\n'
+        '  printf "Extra=\\n" >> "$PKG21_FIXTURE/$4"\n'
+        "fi\n"
+    )
+    manager.chmod(0o700)
+    if case in {"populated", "ambiguous-cgroup"}:
+        group = root / "sys/fs/cgroup/system.slice" / publisher
+        group.mkdir(parents=True)
+        events = (
+            "populated 1\n" if case == "populated" else "populated 0\npopulated 1\n"
+        )
+        (group / "cgroup.events").write_text(events)
+    if case == "alias":
+        (root / "run/systemd/system/alias.service").symlink_to(publisher)
+    if case == "override":
+        (root / "run/systemd/system" / f"{publisher}.d").mkdir()
+    args = {
+        "upgrade": ["upgrade", "0.1.0-8"],
+        "simple-upgrade": ["upgrade", "0.1.0-8"],
+        "predecessor": ["install", "0.1.0-8"],
+        "no-action": [],
+    }.get(case, ["install"])
+    # Keep /usr absent for the ownership checks. The fixed manager executable
+    # is in a separate scratch path outside the relocated package paths.
+    script = re.sub(
+        r"/(?:usr|etc|run|sys)(?=/|\b)",
+        lambda m: str(root) + m[0],
+        generated_preinst.replace("/usr/bin/systemctl", "PKG21_MANAGER"),
+    )
+    script = script.replace("PKG21_MANAGER", '"$PKG21_MANAGER"')
+    result = subprocess.run(
+        ["/bin/sh", "-s", "--", *args],
+        input=script,
+        text=True,
+        capture_output=True,
+        timeout=15,
+        env={
+            "PATH": "/usr/bin:/bin",
+            "PKG21_CASE": case,
+            "PKG21_FIXTURE": str(tmp_path),
+            "PKG21_MANAGER": str(manager),
+        },
+    )
+    assert result.returncode == (0 if allowed else 1), result.stderr
+    assert result.stderr == ("" if allowed else "worker_package_path_conflict\n")
