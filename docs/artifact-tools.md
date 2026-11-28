@@ -73,7 +73,9 @@ fails verification before local promotion.
 
 Verify the installed command with `type -a agent-export agent-pull` and each
 command's `--version`. Use the absolute path to the operator-approved Python
-environment's entrypoint during migration. Remove standalone PATH shadowing
+environment's entrypoint during migration. The integrated versions carry the `+art03` suffix. The standalone
+versions have no suffix. Agent Platform project and Debian package versions
+retain their existing policy. Remove standalone PATH shadowing
 only after identifying the intended executable. The repository does not
 install or remove workstation binaries on the operator's behalf.
 
@@ -82,8 +84,12 @@ validates a bounded inventory before acting on it, uses fixed quoted read-only
 SSH commands and applies byte caps and wall-clock deadlines. The defaults cap
 hosts at 32, inventory per host at 1 MiB and 1,024 results, directory scan at
 16,384 entries, inventory at 60 seconds and each transfer at 300 seconds.
-The command limits cumulative payload size to 8 GiB and SSH operations to
-a 30-minute invocation deadline. The
+The command reserves up to 8 GiB for new payload transfers and applies
+a 30-minute invocation deadline to SSH operations. Each new attempt reserves
+its advertised size, even if it fails. Verified local pairs use no payload
+budget. Replay still fetches the remote sidecar and checks local bytes under
+the per-artifact limit. A pair that conflicts or cannot be verified causes
+a nonzero result even when the payload budget is exhausted. The
 remote peer can withhold or falsify inventory. Host-key verification and the
 sidecar do not independently authenticate who produced an artifact or make it
 confidential from the host. No tar contents are trusted.

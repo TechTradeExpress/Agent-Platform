@@ -326,12 +326,12 @@ def test_partial_transfer_cleans_temporary_files(fake_ssh, monkeypatch):
 
 def test_versions(capsys):
     for main, name in (
-        (artifact_export.main, "agent-export"),
-        (artifact_pull.main, "agent-pull"),
+        (artifact_export.main, "agent-export 0.1.0+art03"),
+        (artifact_pull.main, "agent-pull 0.1+art03"),
     ):
         with pytest.raises(SystemExit, match="0"):
             main(["--version"])
-        assert capsys.readouterr().out.startswith(name + " ")
+        assert capsys.readouterr().out == name + "\n"
 
 
 def test_sidecar_exact_basename():
@@ -389,8 +389,55 @@ def test_remote_symlink_pair_is_rejected(fake_ssh, tmp_path):
     assert not archive.exists()
 
 
-def test_total_download_budget_has_no_local_writes(fake_ssh, monkeypatch):
+def test_new_payloads_share_budget(fake_ssh, monkeypatch):
     args, archive = fake_ssh
     monkeypatch.setattr(artifact_pull, "MAX_TOTAL_BYTES", 9)
     assert artifact_pull.main(args + ["--all"]) == 1
-    assert not archive.exists()
+    assert (archive / "demo/issue-207/lab-b/summary.md").read_bytes() == b"lab-b"
+    assert not (archive / "demo/issue-207/lab-a/summary.md").exists()
+    assert not list(archive.rglob(".agent-artifact-*"))
+
+
+def test_incremental_pull_budget(fake_ssh, monkeypatch, tmp_path):
+    args, archive = fake_ssh
+    assert artifact_pull.main(args + ["--all"]) == 0
+    monkeypatch.setattr(artifact_pull, "MAX_TOTAL_BYTES", 1)
+    assert artifact_pull.main(args + ["--all"]) == 0
+    box = tmp_path / "lab-a"
+    export(source_pair(tmp_path / "stage", "new.md", b"x"), box)
+    assert artifact_pull.main(args + ["--all"]) == 0
+    assert (archive / "demo/issue-207/lab-a/new.md").read_bytes() == b"x"
+
+
+def test_corrupt_replay_and_partial_host_stay_visible(fake_ssh, monkeypatch, capsys):
+    args, archive = fake_ssh
+    assert artifact_pull.main(args + ["--all"]) == 0
+    dest = archive / "demo/issue-207/lab-a/summary.md"
+    dest.write_bytes(b"wrong")
+    monkeypatch.setattr(artifact_pull, "MAX_TOTAL_BYTES", 0)
+    monkeypatch.setenv("FAKE_FAIL", "lab-b")
+    assert artifact_pull.main(args + ["--all"]) == 1
+    err = capsys.readouterr().err
+    assert "Błąd hosta lab-b" in err
+    assert "Błąd lab-a:demo/issue-207/summary.md" in err
+    assert dest.read_bytes() == b"wrong"
+
+
+def test_failed_payload_attempt_retains_reservation(fake_ssh, monkeypatch):
+    args, archive = fake_ssh
+    monkeypatch.setattr(artifact_pull, "MAX_TOTAL_BYTES", 5)
+    transfer = artifact_pull.transfer
+    attempted = []
+
+    def interrupted(argv, output, limit, timeout):
+        if limit == 5:
+            attempted.append(argv[-2])
+            output.write(b"la")
+            raise subprocess.TimeoutExpired("ssh", timeout)
+        transfer(argv, output, limit, timeout)
+
+    monkeypatch.setattr(artifact_pull, "transfer", interrupted)
+    assert artifact_pull.main(args + ["--all"]) == 1
+    assert attempted == ["devops@lab-b"]
+    assert not list(archive.rglob("summary.md"))
+    assert not list(archive.rglob(".agent-artifact-*"))

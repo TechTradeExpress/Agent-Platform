@@ -772,24 +772,115 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
         source, tmp_path / "after", 8, "a" * 40, 1700000000, **options
     )
 
-    def files(path):
-        raw = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", path], timeout=10)
+    def members(path, flag):
+        raw = subprocess.check_output(["dpkg-deb", flag, path], timeout=10)
         with tarfile.open(fileobj=io.BytesIO(raw)) as archive:
-            return {
-                item.name.removeprefix("./"): (
-                    item.mode,
-                    archive.extractfile(item).read(),
-                )
-                for item in archive
-                if item.isfile()
+            entries = {}
+            for item in archive:
+                name = item.name.removeprefix("./")
+                assert name not in entries
+                data = archive.extractfile(item).read() if item.isfile() else None
+                info = item.get_info()
+                header = raw[item.offset : item.offset_data]
+                assert len(header) >= 512 and len(header) % 512 == 0
+                if item.isfile():
+                    assert info["size"] == len(data)
+                entries[name] = ((info, item.pax_headers, header), data)
+                end = item.offset_data + item.size
+                boundary = (end + 511) // 512 * 512
+                assert not any(raw[end:boundary])
+            assert len(raw) == (boundary + 1024 + 10239) // 10240 * 10240
+            assert not any(raw[boundary:])
+            return entries
+
+    def ar_envelope(path):
+        raw = path.read_bytes()
+        assert raw[:8] == b"!<arch>\n"
+        offset = 8
+        members = []
+        while offset < len(raw):
+            header = raw[offset : offset + 60]
+            assert len(header) == 60 and header[-2:] == b"`\n"
+            name = header[:16].strip()
+            size = int(header[48:58])
+            assert size >= 0 and header[48:58] == str(size).encode().ljust(10)
+            offset += 60
+            content = raw[offset : offset + size]
+            assert len(content) == size
+            if name != b"debian-binary":
+                assert content.startswith(b"\xfd7zXZ\x00")
+                # XZ stream header includes the checksum algorithm and its CRC.
+                content = content[:12]
+            members.append((name, header[:48], content))
+            offset += size
+            if size % 2:
+                assert raw[offset : offset + 1] == b"\n"
+                offset += 1
+        assert offset == len(raw)
+        assert [name for name, *_ in members] == [
+            b"debian-binary",
+            b"control.tar.xz",
+            b"data.tar.xz",
+        ]
+        assert members[0][2] == b"2.0\n"
+        return members
+
+    def compare_members(old, new, changed, added=()):
+        assert set(new) - set(old) == set(added)
+        assert list(old) == [name for name in new if name in old]
+        assert set(old) <= set(new)
+        assert {name for name in old if old[name] != new[name]} == set(changed)
+
+        def normalized(metadata):
+            info, pax, header = metadata
+            # Keep any GNU long-name records. Only the final header's size
+            # and its dependent checksum can vary with allowed file contents.
+            prefix, entry = header[:-512], header[-512:]
+            fields = {
+                key: value
+                for key, value in info.items()
+                if key not in {"size", "chksum"}
             }
+            return fields, pax, prefix + entry[:124] + entry[136:148] + entry[156:]
+
+        for name in changed:
+            old_meta, old_data = old[name]
+            new_meta, new_data = new[name]
+            assert old_data is not None and new_data is not None
+            assert old_data != new_data
+            if len(old_data) == len(new_data):
+                assert old_meta == new_meta, name
+            else:
+                assert normalized(old_meta) == normalized(new_meta), name
+
+    def verify_md5sums(control, data):
+        calculated = [
+            hashlib.md5(data[name][1], usedforsecurity=False).hexdigest() + "  " + name
+            for name in sorted(data, key=lambda value: Path(value).parts)
+            if data[name][1] is not None and not name.startswith("etc/")
+        ]
+        assert control["md5sums"][1] == ("\n".join(calculated) + "\n").encode()
 
     control = "agent-platform-control"
     doc = f"usr/share/doc/{control}/"
-    old_control, new_control = files(before["control"]), files(after["control"])
+    assert ar_envelope(before["control"]) == ar_envelope(after["control"])
+    assert ar_envelope(before["worker"]) == ar_envelope(after["worker"])
+    old_control_data = members(before["control"], "--fsys-tarfile")
+    new_control_data = members(after["control"], "--fsys-tarfile")
+    old_control_metadata = members(before["control"], "--ctrl-tarfile")
+    new_control_metadata = members(after["control"], "--ctrl-tarfile")
+    compare_members(
+        old_control_data, new_control_data, {doc + "build.json", doc + "manifest.json"}
+    )
+    compare_members(old_control_metadata, new_control_metadata, {"md5sums"})
+    verify_md5sums(old_control_metadata, old_control_data)
+    verify_md5sums(new_control_metadata, new_control_data)
+    old_control, new_control = old_control_data, new_control_data
 
     def verify_project_metadata(old_data, new_data):
         old_meta, new_meta = map(json.loads, (old_data, new_data))
+        assert current.encoded(old_meta) == old_data
+        assert current.encoded(new_meta) == new_data
         assert (
             old_meta["inputs"].pop("pyproject.toml")
             == hashlib.sha256(project.read_bytes()).hexdigest()
@@ -813,21 +904,26 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
     assert old_build == new_build
 
     def inventory(payload):
-        return {
-            entry["path"]: entry for entry in json.loads(payload[manifest][1])["files"]
-        }
+        value = json.loads(payload[manifest][1])
+        assert current.encoded(value) == payload[manifest][1]
+        return value
 
-    old_inventory, new_inventory = map(inventory, (old_control, new_control))
-    assert old_inventory.keys() == new_inventory.keys()
+    old_manifest, new_manifest = map(inventory, (old_control, new_control))
+    old_inventory, new_inventory = old_manifest["files"], new_manifest["files"]
+    assert [entry["path"] for entry in old_inventory] == [
+        entry["path"] for entry in new_inventory
+    ]
     for records, payload in (
         (old_inventory, old_control),
         (new_inventory, new_control),
     ):
         assert (
-            records["/" + build].pop("sha256")
+            next(entry for entry in records if entry["path"] == "/" + build).pop(
+                "sha256"
+            )
             == hashlib.sha256(payload[build][1]).hexdigest()
         )
-    assert old_inventory == new_inventory
+    assert old_manifest == new_manifest
 
     old_external, new_external = verify_project_metadata(
         (tmp_path / "before" / f"{control}.provenance.json").read_bytes(),
@@ -845,9 +941,59 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
         )
     assert old_external == new_external
 
-    old, new = files(before["worker"]), files(after["worker"])
+    old = members(before["worker"], "--fsys-tarfile")
+    new = members(after["worker"], "--fsys-tarfile")
+    old_worker_control = members(before["worker"], "--ctrl-tarfile")
+    new_worker_control = members(after["worker"], "--ctrl-tarfile")
+    compare_members(
+        old_worker_control,
+        new_worker_control,
+        {"conffiles", "control", "md5sums", "preinst"},
+    )
+    verify_md5sums(old_worker_control, old)
+    verify_md5sums(new_worker_control, new)
+    legacy_conffiles = (
+        "/etc/agent-platform-worker/package.conf\n"
+        "/etc/apparmor.d/ap-worker-publisher\n"
+        "/etc/apparmor.d/ap-worker-publisher-signer\n"
+    )
+    assert old_worker_control["conffiles"][1] == legacy_conffiles.encode()
+    assert (
+        new_worker_control["conffiles"][1]
+        == (
+            legacy_conffiles
+            + "/etc/apparmor.d/ap-worker-publisher-recovery\n"
+            + "/etc/apparmor.d/ap-worker-publisher-recovery-signer\n"
+        ).encode()
+    )
+    for payload, metadata, preinst_pin in (
+        (
+            old,
+            old_worker_control,
+            "99fabcc072d53ae2024a5fc9ba9f79c4291758791ea21f67d6929d04e9ce669f",
+        ),
+        (
+            new,
+            new_worker_control,
+            "79beceffa52df9672053f691ee44a20124faff7c13e5fef6f5633484ec02564d",
+        ),
+    ):
+        size = sum(len(data) for _, data in payload.values() if data is not None)
+        assert metadata["control"][1].endswith(
+            f"Installed-Size: {(size + 1023) // 1024}\n".encode()
+        )
+        assert hashlib.sha256(metadata["preinst"][1]).hexdigest() == preinst_pin
+    assert [
+        line
+        for line in old_worker_control["control"][1].splitlines()
+        if not line.startswith(b"Installed-Size:")
+    ] == [
+        line
+        for line in new_worker_control["control"][1].splitlines()
+        if not line.startswith(b"Installed-Size:")
+    ]
     doc = "usr/share/doc/agent-platform-worker/"
-    assert set(new) - set(old) == {
+    expected_worker_additions = {
         "usr/libexec/ap-worker-publisher-operator",
         "usr/lib/ap-worker-publisher/agent_platform/worker_publish_operator.py",
         "usr/lib/ap-worker-publisher/agent_platform/worker_publish_reconciliation.py",
@@ -863,12 +1009,13 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
         "etc/apparmor.d/ap-worker-publisher-recovery",
         "etc/apparmor.d/ap-worker-publisher-recovery-signer",
     }
-    assert not set(old) - set(new)
-    assert {name for name in old if old[name] != new[name]} == {
-        doc + "build.json",
-        doc + "manifest.json",
-    }
-    assert new["usr/libexec/ap-worker-publisher-operator"][0] == 0o755
+    compare_members(
+        old,
+        new,
+        {doc + "build.json", doc + "manifest.json"},
+        expected_worker_additions,
+    )
+    assert new["usr/libexec/ap-worker-publisher-operator"][0][0]["mode"] == 0o755
 
 
 def test_unmarked_source_is_never_a_rehearsal_or_real_generation(fixture, tmp_path):

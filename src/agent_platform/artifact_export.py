@@ -9,7 +9,7 @@ from pathlib import Path
 
 from . import artifact_files as files
 
-VERSION = "0.1.0"
+VERSION = "0.1.0+art03"
 SOURCE_ROOT = Path("/home/agentdev/projects")
 
 

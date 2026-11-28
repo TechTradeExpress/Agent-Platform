@@ -13,7 +13,7 @@ from pathlib import Path
 
 from . import artifact_files as files
 
-VERSION = "0.1"
+VERSION = "0.1+art03"
 DEFAULT_HOSTS = ("worker01", "worker02")
 MAX_HOSTS = 32
 MAX_ROWS = 1024
@@ -268,7 +268,7 @@ def inventory(host, project, task, name="", *, deadline=None):
     return checked
 
 
-def publish(row, root, root_fd, limit, deadline):
+def publish(row, root, root_fd, limit, deadline, reserve):
     _, host, project, task, name, size = row
     if size > limit:
         raise ValueError("Przekroczono limit rozmiaru artefaktu")
@@ -280,6 +280,12 @@ def publish(row, root, root_fd, limit, deadline):
         time_left(deadline, TRANSFER_TIMEOUT),
     )
     expected = files.parse_checksum(side.getvalue(), name)
+
+    def fetch_payload(output):
+        timeout = time_left(deadline, TRANSFER_TIMEOUT)
+        reserve(size)
+        transfer(ssh(host, "get", project, task, name, size), output, size, timeout)
+
     with (
         files.subdirectory(root_fd, project, 0o700) as project_fd,
         files.subdirectory(project_fd, task, 0o700) as task_fd,
@@ -293,12 +299,7 @@ def publish(row, root, root_fd, limit, deadline):
             limit,
             0o600,
             None,
-            lambda output: transfer(
-                ssh(host, "get", project, task, name, size),
-                output,
-                size,
-                time_left(deadline, TRANSFER_TIMEOUT),
-            ),
+            fetch_payload,
         )
     label = "OK SHA256" if created else "Już pobrano, SHA256 OK"
     print(f"{label}: {root / project / task / host / name}")
@@ -413,8 +414,15 @@ def main(argv=None):
                 return 0
             raise ValueError("Brak pasujących artefaktów z plikiem .sha256")
         chosen = rows if args.all else rows[:1]
-        if sum(row[-1] for row in chosen) > MAX_TOTAL_BYTES:
-            raise ValueError("Przekroczono łączny limit rozmiaru (8 GiB)")
+        remaining = MAX_TOTAL_BYTES
+
+        def reserve(size):
+            nonlocal remaining
+            if size > remaining:
+                raise ValueError("Przekroczono łączny limit nowych transferów (8 GiB)")
+            # Keep the reservation even if the transfer fails partway through.
+            remaining -= size
+
         root = args.archive_dir.expanduser().absolute()
         if not root.name or root.name == "..":
             raise ValueError("Nieprawidłowy katalog archiwum")
@@ -426,11 +434,16 @@ def main(argv=None):
             for row in chosen:
                 time_left(deadline, TRANSFER_TIMEOUT)
                 try:
-                    publish(row, root, root_fd, args.max_bytes, deadline)
-                except (OSError, ValueError, subprocess.SubprocessError):
+                    publish(row, root, root_fd, args.max_bytes, deadline, reserve)
+                except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     _, host, project, task, name, _ = row
+                    detail = (
+                        str(exc)
+                        if isinstance(exc, (FileExistsError, ValueError))
+                        else "transfer lub konflikt"
+                    )
                     print(
-                        f"Błąd {host}:{project}/{task}/{name}: transfer lub konflikt",
+                        f"Błąd {host}:{project}/{task}/{name}: {detail}",
                         file=sys.stderr,
                     )
                     failed = True
