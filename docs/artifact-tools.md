@@ -1,0 +1,114 @@
+# Operator artifact tools (ART-03)
+
+`agent-export` publishes an explicitly selected staged artifact on the worker.
+`agent-pull` retrieves published artifacts over read-only SSH from an operator
+workstation. The tools require Python 3.12 or newer and use the standard library.
+They have no dependency on Control Plane, Agent Platform runtime or GitHub
+Publisher. They are source-only entrypoints and are absent from both Debian role
+packages. Operator distribution requires separate approval.
+
+## Publication and retrieval
+
+The artifact protocol uses
+`/srv/agent-reports/outbox/<project>/{issue-N,task-ID}/`. The project name is
+lowercase. An artifact is a regular `.md` or `.tar.gz` file accompanied by a
+same-directory `<filename>.sha256` containing one SHA256 for its exact basename.
+Neither command extracts archives. Outbox directories must be
+`agentdev:agent-reports` with mode `2750`; published files use mode `0640`.
+Each artifact is limited to 1 GiB.
+
+Direct publication is available when the approved execution environment
+can write under the canonical outbox and verify owner, group, permissions and
+checksum. Report `PUBLISHED` after verification. If direct publication is
+blocked, stage under `/home/agentdev/projects/` and report
+`STAGED_PENDING_EXPORT`, the absolute artifact and individual checksum paths,
+size, verified SHA256, intended destination and exact export command. The
+operator runs export outside the coding sandbox as `agentdev` without sudo
+after approving the exact task and source. A verified identical replay
+reports `ALREADY_PUBLISHED`. A conflict or half-pair requires operator review.
+The source is retained.
+
+For example, with `lab-east` and `lab-west` as operator-configured SSH aliases,
+the operator first publishes the approved file on the selected worker:
+
+```sh
+agent-export --project sample-project --issue 42 \
+  --source-root /home/agentdev/projects/sample-project/staging/issue-42 \
+  /home/agentdev/projects/sample-project/staging/issue-42/review.tar.gz
+```
+
+The CLI retains its historical projects-root default for compatibility. This
+does not establish task isolation within that root. Supply `--source-root`
+with an operator-approved task staging directory under the projects root to
+narrow the source boundary. Stage only approved artifact pairs there. The
+directory and file checks do not distinguish insiders sharing the same UID.
+
+On the workstation, put one alias per line in
+`${XDG_CONFIG_HOME:-~/.config}/agent-pull/hosts.conf`. Blank lines and `#`
+comments are supported. An explicit `--hosts-file` must exist. The standalone
+fallback aliases are retained for compatibility. Use your own explicit
+aliases for new setups. SSH still connects as `devops`. It requires a verified
+host key and the operator's normal SSH configuration. Use an operator-trusted
+PATH and SSH configuration when invoking the tools.
+
+```sh
+agent-pull --hosts
+agent-pull lab-east lab-west --project sample-project --issue 42 --list
+agent-pull lab-east lab-west --project sample-project --issue 42 --latest
+agent-pull all --project sample-project --issue 42 --file review.tar.gz --all
+```
+
+The default is the newest matching artifact across the selected hosts.
+`--all` returns all matches and a nonzero status if any host or transfer failed.
+`--list` reports partial results with a nonzero status when a host failed.
+`--task task-ID` is available for non-Issue artifacts. The default local archive
+is `~/agent-reports/<project>/<task>/<host>/`; `--archive-dir` selects another
+private archive root. Same-named artifacts from different hosts stay separate.
+`--max-bytes` can lower the transfer limit. Discovery skips incomplete pairs,
+which may appear between the exporter's two promotions. An exact-file latest
+request with no complete matches fails. A published pair with wrong bytes
+fails verification before local promotion.
+
+## Migration and audit
+
+Verify the installed command with `type -a agent-export agent-pull` and each
+command's `--version`. Use the absolute path to the operator-approved Python
+environment's entrypoint during migration. Remove standalone PATH shadowing
+only after identifying the intended executable. The repository does not
+install or remove workstation binaries on the operator's behalf.
+
+ART-03 adopted the protocol after auditing the standalone sources. Pull now
+validates a bounded inventory before acting on it, uses fixed quoted read-only
+SSH commands and applies byte caps and wall-clock deadlines. The defaults cap
+hosts at 32, inventory per host at 1 MiB and 1,024 results, directory scan at
+16,384 entries, inventory at 60 seconds and each transfer at 300 seconds.
+The command limits cumulative payload size to 8 GiB and SSH operations to
+a 30-minute invocation deadline. The
+remote peer can withhold or falsify inventory. Host-key verification and the
+sidecar do not independently authenticate who produced an artifact or make it
+confidential from the host. No tar contents are trusted.
+
+Local filesystem operations use descriptor-relative access, reject symlinks
+and hardlinked or non-regular artifact files, and serialize cooperating writers
+with owner-checked nonblocking locks. Existing archive directories must be
+owned by the operator with exact mode `0700`. Existing pulled files must have
+mode `0600`. Validate the local path components and keep the archive under a
+trusted operator directory. Contention fails without waiting indefinitely.
+New bytes are checked before promotion and a verified pair is reread. Promotion
+does not replace either name. Each file promotion is atomic on supported local
+filesystems. A crash or race between promotions can leave a half-pair or hidden
+temporary leaf. The tools fail on a conflicting final pair and leave uncertain
+final entries for inspection. They clean temporary leaves on handled transfer
+failure. Descriptor walking and permissions do not isolate a hostile same-UID
+writer or a privileged host process.
+
+## Future remote export
+
+A separately reviewed feature may add explicit opt-in such as
+`agent-pull --all --export`. It needs allowlisted hosts and tasks, bounded
+task-scoped intake, a fixed reviewed worker entrypoint, an explicit export
+result and partial-host failure reporting. It must accept structured data
+without executing agent-supplied shell strings, use narrow SSH authority
+without broad sudo, and avoid blanket home or workspace scans. ART-03 has no
+manifest intake, queue, remote export command, host permission changes or
+unattended operation. Ordinary pull never writes remotely.

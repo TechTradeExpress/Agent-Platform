@@ -14,6 +14,8 @@ dependencies = [
 ]
 
 [project.scripts]
+agent-export = "agent_platform.artifact_export:main"
+agent-pull = "agent_platform.artifact_pull:main"
 agent-platform = "agent_platform.cli:main"
 agent-platform-broker = "agent_platform.broker:main"
 agent-platform-native-canary = "agent_platform.native_canary:main"

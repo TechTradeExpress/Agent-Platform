@@ -743,7 +743,19 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
     options = dict(source_tree="b" * 40, candidate=not ci, ci_final_fixture=ci)
     historical = tmp_path / "historical"
     shutil.copytree(source, historical, ignore=shutil.ignore_patterns(".git"))
+    # The pinned recipe must validate its original script and module inventory.
+    project = historical / "pyproject.toml"
+    project.write_text(
+        "".join(
+            line
+            for line in project.read_text().splitlines(keepends=True)
+            if not line.startswith(('"agent-export"=', '"agent-pull"='))
+        )
+    )
     for module in (
+        "artifact_export",
+        "artifact_files",
+        "artifact_pull",
         "worker_publish_operator",
         "worker_publish_reconciliation",
         "worker_publish_case",
@@ -759,11 +771,6 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
     after = current.build(
         source, tmp_path / "after", 8, "a" * 40, 1700000000, **options
     )
-    assert before["control"].read_bytes() == after["control"].read_bytes()
-    control = "agent-platform-control.provenance.json"
-    assert (tmp_path / "before" / control).read_bytes() == (
-        tmp_path / "after" / control
-    ).read_bytes()
 
     def files(path):
         raw = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", path], timeout=10)
@@ -776,6 +783,67 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
                 for item in archive
                 if item.isfile()
             }
+
+    control = "agent-platform-control"
+    doc = f"usr/share/doc/{control}/"
+    old_control, new_control = files(before["control"]), files(after["control"])
+
+    def verify_project_metadata(old_data, new_data):
+        old_meta, new_meta = map(json.loads, (old_data, new_data))
+        assert (
+            old_meta["inputs"].pop("pyproject.toml")
+            == hashlib.sha256(project.read_bytes()).hexdigest()
+        )
+        assert (
+            new_meta["inputs"].pop("pyproject.toml")
+            == hashlib.sha256((source / "pyproject.toml").read_bytes()).hexdigest()
+        )
+        return old_meta, new_meta
+
+    build = doc + "build.json"
+    manifest = doc + "manifest.json"
+    assert old_control.keys() == new_control.keys()
+    assert {name for name in old_control if old_control[name] != new_control[name]} == {
+        build,
+        manifest,
+    }
+    old_build, new_build = verify_project_metadata(
+        old_control[build][1], new_control[build][1]
+    )
+    assert old_build == new_build
+
+    def inventory(payload):
+        return {
+            entry["path"]: entry for entry in json.loads(payload[manifest][1])["files"]
+        }
+
+    old_inventory, new_inventory = map(inventory, (old_control, new_control))
+    assert old_inventory.keys() == new_inventory.keys()
+    for records, payload in (
+        (old_inventory, old_control),
+        (new_inventory, new_control),
+    ):
+        assert (
+            records["/" + build].pop("sha256")
+            == hashlib.sha256(payload[build][1]).hexdigest()
+        )
+    assert old_inventory == new_inventory
+
+    old_external, new_external = verify_project_metadata(
+        (tmp_path / "before" / f"{control}.provenance.json").read_bytes(),
+        (tmp_path / "after" / f"{control}.provenance.json").read_bytes(),
+    )
+    for meta, archive, payload in (
+        (old_external, before["control"], old_control),
+        (new_external, after["control"], new_control),
+    ):
+        assert meta.pop("sha256") == hashlib.sha256(archive.read_bytes()).hexdigest()
+        assert meta.pop("size") == archive.stat().st_size
+        assert (
+            meta.pop("manifest_sha256")
+            == hashlib.sha256(payload[manifest][1]).hexdigest()
+        )
+    assert old_external == new_external
 
     old, new = files(before["worker"]), files(after["worker"])
     doc = "usr/share/doc/agent-platform-worker/"
