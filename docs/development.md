@@ -208,11 +208,36 @@ advance is unrelated drift that requires fresh review.
 
 Only an operator-controlled, reviewed PR/merge path using an **ancestry-preserving
 merge commit** (the prerequisite above). No automated direct push, reset, rebase or
-force; a squash or rebase merge is not a synchronization. Before each task the base
-is re-verified; when `main` or the integration branch moved, stale-base work is
-stopped and redone **on a new task branch** from the new verified HEAD (never
-rebasing shared history). A conflict stops the sync, is resolved in the reviewed
-sync PR and never silently resolved by an agent.
+force; a squash or rebase merge is not a synchronization. The integration branch
+may develop independently of `main` until the operator-selected release boundary.
+Movement of `main` alone does not invalidate a Mode D task base or require immediate
+synchronization. The exact published integration HEAD and tree remain the task
+base; movement of that integration HEAD stops stale-base work, which is redone
+**on a new task branch** from the new verified HEAD (never rebasing shared history).
+
+**Deferred synchronization and drift review.** Before task assignment,
+publication and acceptance, the coordinator records the current canonical
+`main` and integration SHAs, their merge base, and reviews the unsynchronized
+changes in `main` against the integration changes, the task scope, dependencies,
+security and governance contracts, and relevant validation assumptions. Record
+the reviewed revisions, changed paths and rationale in the task handoff or PR
+evidence. If the changes are verified independent and no material incompatibility
+is found, continue on the exact verified integration base without a sync.
+Recheck on either ref moving; a main advance requires renewed drift review,
+not an automatic rebase or synchronization. Overlap, relevant contract or
+dependency changes, conflicts, incomplete evidence or unresolved uncertainty
+stop the affected task until the coordinator and operator resolve the impact
+through a separately reviewed path. Nonoverlapping paths alone are not proof
+of independence. No permission, CI, branch protection, publication, review
+or human-only merge requirement is relaxed.
+
+Synchronization remains mandatory before creation of the final cumulative
+integration PR and must be revalidated at its acceptance. It may also be
+performed earlier when necessary and separately operator-authorized. A conflict
+stops the sync, is resolved in the reviewed sync PR and never silently resolved
+by an agent. If strict up-to-date protection prevents a synchronization PR,
+report the blocker; never update a PR whose head is `main` with integration
+history, weaken protection, or bypass a required check under this policy.
 
 Verification of a completed synchronization (read-only):
 
