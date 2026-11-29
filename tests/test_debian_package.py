@@ -405,6 +405,7 @@ def test_worker_rejects_unimplemented_or_invalid_commands(args):
         "artifact_export",
         "artifact_files",
         "artifact_pull",
+        "artifact_remote",
     ],
 )
 def test_source_only_contracts_in_closed_role_manifests(name):
@@ -451,6 +452,7 @@ def test_role_import_cannot_pull_source_only_contract(tmp_path, role, module, na
         "artifact_export",
         "artifact_files",
         "artifact_pull",
+        "artifact_remote",
     ],
 )
 def test_source_only_contract_excluded_from_every_role_phase_archive(
