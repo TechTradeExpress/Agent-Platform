@@ -63,7 +63,8 @@ MODULES = {
     ),
 }
 SOURCE_ONLY = frozenset(
-    """_native_canary_probe _sandbox broker broker_policy
+    """_native_canary_probe _sandbox artifact_export artifact_files artifact_pull
+broker broker_policy
 claude_adapter control_plane_fixture control_plane_local_runner
 deployment doctor harness_admission instruction_sources
 native_canary native_codex native_security
@@ -82,6 +83,8 @@ ENTRY_POINTS = {
     },
 }
 DEVELOPER_SCRIPTS = {
+    "agent-export": "agent_platform.artifact_export:main",
+    "agent-pull": "agent_platform.artifact_pull:main",
     "agent-platform": "agent_platform.cli:main",
     "agent-platform-broker": "agent_platform.broker:main",
     "agent-platform-native-canary": "agent_platform.native_canary:main",
