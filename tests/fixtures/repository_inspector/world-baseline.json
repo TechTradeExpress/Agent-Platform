@@ -1,0 +1,210 @@
+{
+ "routes": {
+  "https://api.github.com/repos/fictional-owner/example-service": {
+   "body": {
+    "allow_auto_merge": false,
+    "allow_merge_commit": false,
+    "allow_rebase_merge": false,
+    "allow_squash_merge": true,
+    "default_branch": "main",
+    "delete_branch_on_merge": true,
+    "full_name": "fictional-owner/example-service",
+    "id": 9100001,
+    "name": "example-service",
+    "owner": {
+     "id": 9000001,
+     "login": "fictional-owner",
+     "node_id": "FICTIONAL_NODE_OWNER",
+     "type": "Organization"
+    },
+    "private": true,
+    "temp_clone_token": "FICTIONAL-NOT-A-TOKEN",
+    "unrelated_extra": "ignored",
+    "visibility": "private"
+   },
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/repos/fictional-owner/example-service/actions/permissions": {
+   "body": {
+    "allowed_actions": "selected",
+    "enabled": true,
+    "selected_actions_url": "https://api.github.com/fictional"
+   },
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/repos/fictional-owner/example-service/actions/permissions/workflow": {
+   "body": {
+    "can_approve_pull_request_reviews": false,
+    "default_workflow_permissions": "read"
+   },
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/repos/fictional-owner/example-service/branches/main/protection": {
+   "body": {
+    "allow_deletions": {
+     "enabled": false
+    },
+    "allow_force_pushes": {
+     "enabled": false
+    },
+    "enforce_admins": {
+     "enabled": true
+    },
+    "required_conversation_resolution": {
+     "enabled": true
+    },
+    "required_linear_history": {
+     "enabled": true
+    },
+    "required_pull_request_reviews": {
+     "bypass_pull_request_allowances": {
+      "apps": [],
+      "teams": [],
+      "users": []
+     },
+     "dismiss_stale_reviews": false,
+     "required_approving_review_count": 1
+    },
+    "required_status_checks": {
+     "checks": [
+      {
+       "app_id": 9200001,
+       "context": "checks"
+      },
+      {
+       "app_id": 9200001,
+       "context": "lifecycle"
+      }
+     ],
+     "contexts": [
+      "checks",
+      "lifecycle"
+     ],
+     "strict": true
+    },
+    "unrelated_extra": {
+     "a": 1
+    }
+   },
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/repos/fictional-owner/example-service/collaborators?affiliation=all&page=1&per_page=100": {
+   "body": [
+    {
+     "email": "fictional@example.invalid",
+     "id": 9300001,
+     "login": "fictional-writer-one"
+    },
+    {
+     "email": "fictional@example.invalid",
+     "id": 9300002,
+     "login": "fictional-writer-two"
+    }
+   ],
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/repos/fictional-owner/example-service/keys?page=1&per_page=100": {
+   "body": [],
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/repos/fictional-owner/example-service/rules/branches/main?page=1&per_page=100": {
+   "body": [],
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/user/9000001": {
+   "body": {
+    "id": 9000001,
+    "login": "fictional-owner",
+    "node_id": "FICTIONAL_NODE_OWNER",
+    "type": "Organization",
+    "unrelated_extra": {
+     "nested": [
+      1,
+      2,
+      3
+     ]
+    }
+   },
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  },
+  "https://api.github.com/users/fictional-owner": {
+   "body": {
+    "id": 9000001,
+    "login": "fictional-owner",
+    "node_id": "FICTIONAL_NODE_OWNER",
+    "type": "Organization",
+    "unrelated_extra": {
+     "nested": [
+      1,
+      2,
+      3
+     ]
+    }
+   },
+   "headers": {
+    "x-ratelimit-limit": "5000",
+    "x-ratelimit-remaining": "4990",
+    "x-ratelimit-reset": "1893456000",
+    "x-ratelimit-resource": "core",
+    "x-ratelimit-used": "10"
+   },
+   "status": 200
+  }
+ }
+}
