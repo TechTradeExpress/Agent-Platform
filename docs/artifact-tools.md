@@ -108,13 +108,8 @@ final entries for inspection. They clean temporary leaves on handled transfer
 failure. Descriptor walking and permissions do not isolate a hostile same-UID
 writer or a privileged host process.
 
-## Future remote export
+## Remote export (ART-04)
 
-A separately reviewed feature may add explicit opt-in such as
-`agent-pull --all --export`. It needs allowlisted hosts and tasks, bounded
-task-scoped intake, a fixed reviewed worker entrypoint, an explicit export
-result and partial-host failure reporting. It must accept structured data
-without executing agent-supplied shell strings, use narrow SSH authority
-without broad sudo, and avoid blanket home or workspace scans. ART-03 has no
-manifest intake, queue, remote export command, host permission changes or
-unattended operation. Ordinary pull never writes remotely.
+Remote export is a separate operator opt-in. See the
+[ART-04 plan and deployment runbook](artifact-remote-export.md).
+Ordinary pull and list retain their read-only behavior.

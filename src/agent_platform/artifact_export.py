@@ -13,6 +13,10 @@ VERSION = "0.1.0+art03"
 SOURCE_ROOT = Path("/home/agentdev/projects")
 
 
+class SourceMismatch(ValueError):
+    """The approved source failed validation before publication I/O."""
+
+
 def export(
     source,
     project,
@@ -22,6 +26,7 @@ def export(
     source_root=SOURCE_ROOT,
     gid,
     limit=files.MAX_BYTES,
+    approved=None,
 ):
     if not files.project_name(project) or not files.task_name(task):
         raise ValueError("Nieprawidłowa nazwa projektu lub zadania")
@@ -37,10 +42,12 @@ def export(
     if not files.artifact_name(name):
         raise ValueError("Obsługiwane są wyłącznie .md i .tar.gz z bezpieczną nazwą")
     with files.directory(source.parent) as src, files.regular(src, name) as incoming:
+        if approved is not None and os.fstat(incoming.fileno()).st_size != approved[1]:
+            raise SourceMismatch("Rozmiar źródła NIEZGODNY")
         expected = files.checksum(src, name)
         actual, size = files.digest(incoming, limit)
-        if actual != expected:
-            raise ValueError("SHA256 źródła NIEZGODNE")
+        if actual != expected or (approved is not None and approved != (actual, size)):
+            raise SourceMismatch("SHA256 lub rozmiar źródła NIEZGODNE")
         incoming.seek(0)
         with files.directory(root) as out:
             files.check_directory(out, 0o2750, gid)
@@ -62,6 +69,21 @@ def export(
     return root / project / task / name, expected, size, created
 
 
+def operator_gid():
+    uid = os.getuid()
+    if (
+        uid == 0
+        or uid != os.geteuid()
+        or pwd.getpwuid(uid).pw_name != "agentdev"
+        or os.getgid() != os.getegid()
+    ):
+        raise ValueError("Uruchom jako agentdev poza sandboxem")
+    gid = grp.getgrnam("agent-reports").gr_gid
+    if gid not in os.getgroups() and gid != os.getgid():
+        raise ValueError("Brak grupy agent-reports w bieżącej sesji")
+    return gid
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -75,12 +97,7 @@ def main(argv=None):
     parser.add_argument("artifact", type=Path, help="ścieżka z plikiem .sha256 obok")
     args = parser.parse_args(argv)
     try:
-        uid = os.getuid()
-        if uid == 0 or uid != os.geteuid() or pwd.getpwuid(uid).pw_name != "agentdev":
-            raise ValueError("Uruchom jako agentdev poza sandboxem, bez sudo")
-        gid = grp.getgrnam("agent-reports").gr_gid
-        if gid not in os.getgroups() and gid != os.getgid():
-            raise ValueError("Brak grupy agent-reports w bieżącej sesji")
+        gid = operator_gid()
         if args.issue is not None and args.issue <= 0:
             raise ValueError("Numer Issue musi być dodatni")
         task = f"issue-{args.issue}" if args.issue is not None else f"task-{args.task}"

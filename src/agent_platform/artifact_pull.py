@@ -1,4 +1,4 @@
-"""Read-only retrieval of published Agent Platform artifacts over SSH."""
+"""Retrieve published artifacts, with optional operator-planned export."""
 
 import argparse
 import io
@@ -8,12 +8,15 @@ import selectors
 import shlex
 import subprocess
 import sys
+import tempfile
 import time
+from collections import Counter
 from pathlib import Path
 
 from . import artifact_files as files
+from . import artifact_remote as remote
 
-VERSION = "0.1+art03"
+VERSION = "0.1+art04"
 DEFAULT_HOSTS = ("worker01", "worker02")
 MAX_HOSTS = 32
 MAX_ROWS = 1024
@@ -161,6 +164,12 @@ def ssh(host, action, project="", task="", name="", limit=0):
             str(MAX_ROWS),
         ]
     )
+    return ssh_command(host, command)
+
+
+def ssh_command(host, command):
+    if not remote.valid_host(host):
+        raise ValueError("Nieprawidłowy alias SSH")
     return [
         "ssh",
         "-T",
@@ -188,11 +197,11 @@ def ssh(host, action, project="", task="", name="", limit=0):
     ]
 
 
-def transfer(argv, output, limit, timeout):
+def transfer(argv, output, limit, timeout, *, stdin=subprocess.DEVNULL):
     deadline = time.monotonic() + timeout
     with subprocess.Popen(
         argv,
-        stdin=subprocess.DEVNULL,
+        stdin=stdin,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
     ) as process:
@@ -225,6 +234,58 @@ def time_left(deadline, cap):
     if remaining <= 0:
         raise TimeoutError("Przekroczono czas polecenia")
     return remaining
+
+
+def export_planned(plans, selected, deadline):
+    counts = Counter()
+    for host in selected:
+        batch = [e for e in plans if e.host == host]
+        if not batch:
+            continue
+        output = io.BytesIO()
+        try:
+            with tempfile.TemporaryFile() as stdin:
+                stdin.write(remote.request(batch))
+                stdin.seek(0)
+                transfer(
+                    ssh_command(host, remote.REMOTE_COMMAND),
+                    output,
+                    remote.WIRE_LIMIT,
+                    time_left(deadline, remote.WORKER_SECONDS + 15),
+                    stdin=stdin,
+                )
+            statuses = remote.response(output.getvalue(), batch)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            # A lost, untrusted or incomplete receipt cannot authorize retry.
+            statuses = dict.fromkeys((e.identity for e in batch), "UNKNOWN")
+        for e in batch:
+            status = statuses[e.identity]
+            print(f"Export receipt {status} {host}:{e.project}/{e.task}/{e.name}")
+            counts[status] += 1
+    print(
+        "Export summary "
+        + " ".join(f"{status}={counts[status]}" for status in sorted(remote.STATUSES))
+    )
+    return bool(counts["FAILED"] or counts["UNKNOWN"])
+
+
+def selected_plan(args, hosts, selected):
+    path = args.export_plan
+    if path is None:
+        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        path = config / "agent-pull/export-plan.json"
+    plans = remote.load_plan(path, hosts)
+    matching = [
+        e
+        for e in plans
+        if e.host in selected
+        and (not args.project or e.project == args.project)
+        and (not args.task or e.task == args.task)
+        and (not args.file or e.name == args.file)
+    ]
+    if any(e.size > args.max_bytes for e in matching):
+        raise ValueError("Approved artifact exceeds the pull size limit")
+    return matching
 
 
 def inventory(host, project, task, name="", *, deadline=None):
@@ -268,8 +329,10 @@ def inventory(host, project, task, name="", *, deadline=None):
     return checked
 
 
-def publish(row, root, root_fd, limit, deadline, reserve):
+def publish(row, root, root_fd, limit, deadline, reserve, *, approved=None):
     _, host, project, task, name, size = row
+    if approved is not None and size != approved.size:
+        raise ValueError("Published size does not match the export plan")
     if size > limit:
         raise ValueError("Przekroczono limit rozmiaru artefaktu")
     side = io.BytesIO()
@@ -280,6 +343,8 @@ def publish(row, root, root_fd, limit, deadline, reserve):
         time_left(deadline, TRANSFER_TIMEOUT),
     )
     expected = files.parse_checksum(side.getvalue(), name)
+    if approved is not None and expected != approved.sha256:
+        raise ValueError("Published SHA256 does not match the export plan")
 
     def fetch_payload(output):
         timeout = time_left(deadline, TRANSFER_TIMEOUT)
@@ -355,7 +420,13 @@ def main(argv=None):
         "--archive-dir", type=Path, default=Path.home() / "agent-reports"
     )
     parser.add_argument("--max-bytes", type=int, default=files.MAX_BYTES)
+    parser.add_argument("--export", action="store_true")
+    parser.add_argument("--export-plan", type=Path)
     args = parser.parse_args(argv)
+    if args.export and (not args.all or args.show_hosts):
+        parser.error("--export requires --all and excludes --hosts")
+    if args.export_plan is not None and not args.export:
+        parser.error("--export-plan requires --export")
     if args.issue is not None:
         if args.issue <= 0:
             parser.error("Numer Issue musi być dodatni")
@@ -383,6 +454,14 @@ def main(argv=None):
         deadline = time.monotonic() + COMMAND_TIMEOUT
         rows = []
         failed = False
+        approved = {}
+        if args.export:
+            plans = selected_plan(args, hosts, selected)
+            approved = {e.identity: e for e in plans}
+            if plans:
+                failed = export_planned(plans, selected, deadline)
+            else:
+                print("No matching export entries; using read-only pull")
         for host in selected:
             try:
                 rows.extend(
@@ -396,6 +475,14 @@ def main(argv=None):
                     file=sys.stderr,
                 )
                 failed = True
+        for host, project, task, name in sorted(
+            approved.keys() - {r[1:5] for r in rows}
+        ):
+            print(
+                f"Missing approved output {host}:{project}/{task}/{name}",
+                file=sys.stderr,
+            )
+            failed = True
         rows.sort(reverse=True)
         empty = "Brak pasujących artefaktów z plikiem .sha256"
         if args.list:
@@ -434,7 +521,15 @@ def main(argv=None):
             for row in chosen:
                 time_left(deadline, TRANSFER_TIMEOUT)
                 try:
-                    publish(row, root, root_fd, args.max_bytes, deadline, reserve)
+                    publish(
+                        row,
+                        root,
+                        root_fd,
+                        args.max_bytes,
+                        deadline,
+                        reserve,
+                        approved=approved.get(row[1:5]),
+                    )
                 except (OSError, ValueError, subprocess.SubprocessError) as exc:
                     _, host, project, task, name, _ = row
                     detail = (
