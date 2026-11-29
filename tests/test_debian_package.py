@@ -402,6 +402,10 @@ def test_worker_rejects_unimplemented_or_invalid_commands(args):
         "harness_admission",
         "claude_adapter",
         "instruction_sources",
+        "artifact_export",
+        "artifact_files",
+        "artifact_pull",
+        "artifact_remote",
     ],
 )
 def test_source_only_contracts_in_closed_role_manifests(name):
@@ -445,6 +449,10 @@ def test_role_import_cannot_pull_source_only_contract(tmp_path, role, module, na
         "harness_admission",
         "claude_adapter",
         "instruction_sources",
+        "artifact_export",
+        "artifact_files",
+        "artifact_pull",
+        "artifact_remote",
     ],
 )
 def test_source_only_contract_excluded_from_every_role_phase_archive(
@@ -464,6 +472,7 @@ def test_source_only_contract_excluded_from_every_role_phase_archive(
     for role, artifact in artifacts.items():
         files = payload(artifact)
         assert not any(name in path for path in files)
+        assert {"usr/bin/agent-export", "usr/bin/agent-pull"}.isdisjoint(files)
         doc = "usr/share/doc/agent-platform-" + role + "/"
         manifest = json.loads(files[doc + "manifest.json"][1])
         provenance = json.loads(files[doc + "build.json"][1])
