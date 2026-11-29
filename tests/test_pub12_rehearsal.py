@@ -1,12 +1,13 @@
 """Source simulation only. Never enters operating-system rehearsal paths."""
 
 import base64
-import importlib
+import importlib.util
 import os
 import stat
+import sys
 from contextlib import contextmanager
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
@@ -19,8 +20,27 @@ from agent_platform import worker_publish_pre_spend as prespend
 from agent_platform import worker_publish_recovery_paths as paths
 from agent_platform import worker_publish_signer as signer
 from agent_platform import worker_publisher as publisher
-from tools import pub12_fixture as synthetic
-from tools import pub12_rehearsal as harness
+
+TOOLS = Path(__file__).resolve().parents[1] / "tools"
+
+
+def load_tool(name, **imports):
+    spec = importlib.util.spec_from_file_location(name, TOOLS / f"{name}.py")
+    module = importlib.util.module_from_spec(spec)
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setitem(sys.modules, name, module)
+        for dependency, value in imports.items():
+            patch.setitem(sys.modules, dependency, value)
+        spec.loader.exec_module(module)
+    return module
+
+
+synthetic = load_tool("pub12_fixture")
+# The harness imports its sibling through the source-tree tools namespace.
+tools_package = ModuleType("tools")
+tools_package.pub12_fixture = synthetic
+tool_imports = {"tools": tools_package}
+harness = load_tool("pub12_rehearsal", **tool_imports)
 
 NOW = 202000
 IDENTITIES = dict(
@@ -343,10 +363,10 @@ def test_default_import_and_dry_run_are_inert(monkeypatch, capsys):
     with monkeypatch.context() as patch:
         patch.setattr(os, "open", unexpected)
         patch.setattr(operator := harness.operator, "systemctl", unexpected)
-        importlib.reload(harness)
-        assert harness.operator is operator
-        assert harness.main([]) == 0
-        assert harness.main(["dry-run"]) == 0
+        fresh = load_tool("pub12_rehearsal", **tool_imports)
+        assert fresh.operator is operator
+        assert fresh.main([]) == 0
+        assert fresh.main(["dry-run"]) == 0
     assert "STOP" in capsys.readouterr().out
 
 
