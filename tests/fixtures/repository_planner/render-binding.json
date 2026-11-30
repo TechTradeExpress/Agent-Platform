@@ -1,0 +1,38 @@
+{
+ "catalog_version": "AP-RM-TEMPLATES/1",
+ "files": [
+  {
+   "mode": "100644",
+   "path": ".github/workflows/ci.yml",
+   "sha256": "93dbd1c0d884e4242b871719e26877ce4a5a83fba2ed4eb0eebf95c65fc7f775",
+   "size": 645
+  },
+  {
+   "mode": "100644",
+   "path": ".gitignore",
+   "sha256": "b15b301d68475bf747f4879b1d906c3e2a1634f23d3f8e0cf9c236101b1e23f3",
+   "size": 82
+  },
+  {
+   "mode": "100644",
+   "path": "CONTRIBUTING.md",
+   "sha256": "64c891077336f9abbd71a6c44d51b7850a83577d890ce3112cb208fc862b958e",
+   "size": 159
+  },
+  {
+   "mode": "100644",
+   "path": "LICENSE-PLACEHOLDER.md",
+   "sha256": "59616948ad6e305177c3a0c17d21685f8091e7dd3f880274a2966e17cfc62246",
+   "size": 135
+  },
+  {
+   "mode": "100644",
+   "path": "README.md",
+   "sha256": "4cacd8c822fe4a55862b42dc99803d7dd4b8f1ca484380dd6b0840af8e0cd5af",
+   "size": 270
+  }
+ ],
+ "lint_version": "AP-RM-LINT/1",
+ "manifest_sha256": "a7be33bd0962c9c34faf9d1a6a66b57cb587f4ca2e4f2cc7115110b41078c5f2",
+ "template_revision": "r1"
+}
