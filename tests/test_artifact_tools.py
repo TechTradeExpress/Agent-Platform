@@ -327,7 +327,7 @@ def test_partial_transfer_cleans_temporary_files(fake_ssh, monkeypatch):
 def test_versions(capsys):
     for main, name in (
         (artifact_export.main, "agent-export 0.1.0+art03"),
-        (artifact_pull.main, "agent-pull 0.1+art04"),
+        (artifact_pull.main, "agent-pull 0.1+art05"),
     ):
         with pytest.raises(SystemExit, match="0"):
             main(["--version"])

@@ -113,3 +113,6 @@ writer or a privileged host process.
 Remote export is a separate operator opt-in. See the
 [ART-04 plan and deployment runbook](artifact-remote-export.md).
 Ordinary pull and list retain their read-only behavior.
+
+ART-05 adds read-only pending discovery and interactive batch approval.
+See the [pending artifact workflow](artifact-pending-queue.md).

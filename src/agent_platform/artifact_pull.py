@@ -1,6 +1,7 @@
 """Retrieve published artifacts, with optional operator-planned export."""
 
 import argparse
+import hashlib
 import io
 import json
 import os
@@ -11,12 +12,15 @@ import sys
 import tempfile
 import time
 from collections import Counter
+from dataclasses import asdict
 from pathlib import Path
 
 from . import artifact_files as files
+from . import artifact_pending as pending
+from . import artifact_pending_state as pending_state
 from . import artifact_remote as remote
 
-VERSION = "0.1+art04"
+VERSION = "0.1+art05"
 DEFAULT_HOSTS = ("worker01", "worker02")
 MAX_HOSTS = 32
 MAX_ROWS = 1024
@@ -236,25 +240,32 @@ def time_left(deadline, cap):
     return remaining
 
 
+def exchange(host, command, raw, deadline):
+    output = io.BytesIO()
+    with tempfile.TemporaryFile() as stdin:
+        stdin.write(raw)
+        stdin.seek(0)
+        transfer(
+            ssh_command(host, command),
+            output,
+            remote.WIRE_LIMIT,
+            time_left(deadline, remote.WORKER_SECONDS + 15),
+            stdin=stdin,
+        )
+    return output.getvalue()
+
+
 def export_planned(plans, selected, deadline):
     counts = Counter()
     for host in selected:
         batch = [e for e in plans if e.host == host]
         if not batch:
             continue
-        output = io.BytesIO()
         try:
-            with tempfile.TemporaryFile() as stdin:
-                stdin.write(remote.request(batch))
-                stdin.seek(0)
-                transfer(
-                    ssh_command(host, remote.REMOTE_COMMAND),
-                    output,
-                    remote.WIRE_LIMIT,
-                    time_left(deadline, remote.WORKER_SECONDS + 15),
-                    stdin=stdin,
-                )
-            statuses = remote.response(output.getvalue(), batch)
+            reply = exchange(
+                host, remote.REMOTE_COMMAND, remote.request(batch), deadline
+            )
+            statuses = remote.response(reply, batch)
         except (OSError, ValueError, subprocess.SubprocessError):
             # A lost, untrusted or incomplete receipt cannot authorize retry.
             statuses = dict.fromkeys((e.identity for e in batch), "UNKNOWN")
@@ -269,11 +280,24 @@ def export_planned(plans, selected, deadline):
     return bool(counts["FAILED"] or counts["UNKNOWN"])
 
 
+def config_dir():
+    return (
+        Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
+        / "agent-pull"
+    )
+
+
 def selected_plan(args, hosts, selected):
     path = args.export_plan
     if path is None:
-        config = Path(os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config")
-        path = config / "agent-pull/export-plan.json"
+        path = config_dir().expanduser().absolute() / "export-plan.json"
+        # A disappeared or invalid observed plan must fail in load_plan.
+        try:
+            with files.directory(path.parent) as parent:
+                if not files.exists(parent, path.name):
+                    return None
+        except FileNotFoundError:
+            return None
     plans = remote.load_plan(path, hosts)
     matching = [
         e
@@ -286,6 +310,120 @@ def selected_plan(args, hosts, selected):
     if any(e.size > args.max_bytes for e in matching):
         raise ValueError("Approved artifact exceeds the pull size limit")
     return matching
+
+
+def discover(args, selected, deadline):
+    candidates = []
+    failed = False
+    for host in selected:
+        try:
+            query = pending.request(host, args.project, args.task, args.file)
+            reply = exchange(host, pending.DISCOVER_COMMAND, query, deadline)
+            group = pending.response(reply, query)
+            if len(candidates) + len(group) > remote.PLAN_COUNT or any(
+                e.size > args.max_bytes for e, _ in group
+            ):
+                raise ValueError("Discovery exceeds plan count or per-file size limit")
+            candidates.extend(group)
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            detail = (
+                str(exc)
+                if isinstance(exc, pending.DiscoveryError)
+                else "incomplete or invalid response"
+            )
+            print(f"Pending discovery failed on {host}: {detail}", file=sys.stderr)
+            failed = True
+    candidates.sort(key=lambda pair: pair[0].identity)
+    if sum(e.size for e, _ in candidates) > MAX_TOTAL_BYTES:
+        print("Pending artifacts exceed total byte budget", file=sys.stderr)
+        failed = True
+    return candidates, failed
+
+
+def confirm_plan(raw, digest, deadline):
+    """Show the batch and accept one digest-bound line on the controlling TTY."""
+    if not os.isatty(0):
+        return False
+    fd = os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+    try:
+        if os.tcgetpgrp(fd) != os.getpgrp() or os.tcgetpgrp(0) != os.getpgrp():
+            return False
+        expected = f"APPROVE {digest}\n".encode("ascii")
+        prompt = (
+            raw
+            + b"\nCheck the exact task, size and SHA256 against independent handoff "
+            b"evidence. Type this line to authorize this batch:\n" + expected
+        )
+        with selectors.DefaultSelector() as selector:
+            selector.register(fd, selectors.EVENT_WRITE)
+            remaining = memoryview(prompt)
+            while remaining:
+                if not selector.select(time_left(deadline, COMMAND_TIMEOUT)):
+                    return False
+                count = os.write(fd, remaining)
+                if not count:
+                    return False
+                remaining = remaining[count:]
+            selector.modify(fd, selectors.EVENT_READ)
+            answer = bytearray()
+            while len(answer) <= len(expected):
+                if not selector.select(time_left(deadline, COMMAND_TIMEOUT)):
+                    return False
+                data = os.read(fd, len(expected) + 1 - len(answer))
+                if not data:
+                    return False
+                answer.extend(data)
+                if b"\n" in answer:
+                    return answer == expected
+        return False
+    finally:
+        os.close(fd)
+
+
+def run_exports(args, hosts, selected, deadline):
+    manual = None if args.pending else selected_plan(args, hosts, selected)
+    discovered = manual is None
+    if discovered:
+        candidates, failed = discover(args, selected, deadline)
+        pins = {e.identity: e for e, _ in candidates}
+        plans = tuple(e for e, status in candidates if status == "PENDING")
+        for e, status in candidates:
+            if status == "VERIFIED_EXISTING":
+                print(
+                    f"VERIFIED_EXISTING {e.host}:{e.project}/{e.task}/{e.name} "
+                    f"{e.sha256}"
+                )
+        if failed:
+            return pins, True
+        try:
+            raw = remote.encode("entries", [asdict(e) for e in plans])
+            digest = hashlib.sha256(raw).hexdigest()
+            print(raw.decode("ascii"))
+            print(f"Batch SHA256 {digest}", flush=True)
+            if args.pending:
+                return pins, False
+            if plans and not confirm_plan(raw, digest, deadline):
+                print("Pending export was not approved", file=sys.stderr)
+                return pins, True
+        except (OSError, ValueError):
+            print("Cannot present or approve the pending batch", file=sys.stderr)
+            return pins, True
+    else:
+        plans = manual
+        pins = {e.identity: e for e in plans}
+
+    try:
+        with pending_state.guard(config_dir(), plans, required=discovered) as complete:
+            if plans:
+                if export_planned(plans, selected, deadline):
+                    return pins, True
+                complete()
+            else:
+                print("No matching export entries; using read-only pull")
+    except (OSError, ValueError) as exc:
+        print(f"Export blocked: {exc}", file=sys.stderr)
+        return pins, True
+    return pins, False
 
 
 def inventory(host, project, task, name="", *, deadline=None):
@@ -413,6 +551,7 @@ def main(argv=None):
     tasks.add_argument("--issue", type=int)
     parser.add_argument("--file", default="")
     mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--pending", action="store_true", help="preview pending exports")
     mode.add_argument("--list", action="store_true")
     mode.add_argument("--all", action="store_true")
     mode.add_argument("--latest", action="store_true")
@@ -423,6 +562,8 @@ def main(argv=None):
     parser.add_argument("--export", action="store_true")
     parser.add_argument("--export-plan", type=Path)
     args = parser.parse_args(argv)
+    if args.pending and args.show_hosts:
+        parser.error("--pending excludes --hosts")
     if args.export and (not args.all or args.show_hosts):
         parser.error("--export requires --all and excludes --hosts")
     if args.export_plan is not None and not args.export:
@@ -455,13 +596,10 @@ def main(argv=None):
         rows = []
         failed = False
         approved = {}
-        if args.export:
-            plans = selected_plan(args, hosts, selected)
-            approved = {e.identity: e for e in plans}
-            if plans:
-                failed = export_planned(plans, selected, deadline)
-            else:
-                print("No matching export entries; using read-only pull")
+        if args.export or args.pending:
+            approved, failed = run_exports(args, hosts, selected, deadline)
+            if args.pending:
+                return int(failed)
         for host in selected:
             try:
                 rows.extend(

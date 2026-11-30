@@ -263,7 +263,7 @@ class WorkerDeadline(BaseException):
     """Abort the entire batch without emitting success for an ambiguous reply."""
 
 
-def worker_main():
+def run_worker(handler):
     if len(sys.argv) != 1:
         return 2
 
@@ -275,7 +275,7 @@ def worker_main():
     try:
         gid = exporter.operator_gid()
         allowed = load_policy(POLICY)
-        result = serve(sys.stdin.buffer.read(WIRE_LIMIT + 1), allowed, gid)
+        result = handler(sys.stdin.buffer.read(WIRE_LIMIT + 1), allowed, gid)
         sys.stdout.buffer.write(result)
         sys.stdout.buffer.flush()
         return 0
@@ -284,3 +284,7 @@ def worker_main():
     finally:
         signal.alarm(0)
         signal.signal(signal.SIGALRM, previous)
+
+
+def worker_main():
+    return run_worker(serve)

@@ -1,12 +1,14 @@
 #!/usr/bin/python3 -IS
-"""Fixed no-argument wrapper for a separately approved ART-04 deployment."""
+"""Fixed no-argument worker entrypoints for separately approved deployments."""
 
 import os
 import stat
 import sys
 
-WRAPPER = "/usr/local/libexec/agent-platform-artifact-export"
-RUNTIME = "/usr/local/lib/agent-platform-artifact-runtime"
+EXPORT_WRAPPER = "/usr/local/libexec/agent-platform-artifact-export"
+DISCOVER_WRAPPER = "/usr/local/libexec/agent-platform-artifact-discover"
+EXPORT_RUNTIME = "/usr/local/lib/agent-platform-artifact-runtime"
+DISCOVER_RUNTIME = "/usr/local/lib/agent-platform-artifact-discovery-runtime"
 MODULES = {
     "__init__.py",
     "artifact_export.py",
@@ -23,34 +25,34 @@ def trusted(path, *, directory):
         else (stat.S_ISREG(info.st_mode) and info.st_nlink == 1)
     )
     if info.st_uid != 0 or info.st_mode & 0o7022 or not valid_type:
-        raise ValueError("Untrusted ART-04 installation")
+        raise ValueError("Untrusted artifact worker installation")
 
 
-def check_installation():
+def check_installation(wrapper, runtime, modules):
     for leaf in (
         "/usr",
         "/usr/local",
         "/usr/local/libexec",
         "/usr/local/lib",
-        RUNTIME,
-        RUNTIME + "/agent_platform",
+        runtime,
+        runtime + "/agent_platform",
     ):
         trusted(leaf, directory=True)
-    trusted(WRAPPER, directory=False)
-    package = RUNTIME + "/agent_platform"
+    trusted(wrapper, directory=False)
+    package = runtime + "/agent_platform"
     if (
-        set(os.listdir(RUNTIME)) != {"agent_platform"}
-        or set(os.listdir(package)) != MODULES
+        set(os.listdir(runtime)) != {"agent_platform"}
+        or set(os.listdir(package)) != modules
     ):
-        raise ValueError("Unexpected ART-04 runtime inventory")
-    for name in MODULES:
+        raise ValueError("Unexpected artifact worker runtime inventory")
+    for name in modules:
         trusted(package + "/" + name, directory=False)
 
 
 def main():
     if (
         len(sys.argv) != 1
-        or __file__ != WRAPPER
+        or __file__ not in (EXPORT_WRAPPER, DISCOVER_WRAPPER)
         or os.getuid() == 0
         or os.getuid() != os.geteuid()
         or os.getgid() != os.getegid()
@@ -59,11 +61,17 @@ def main():
     ):
         return 2
     try:
-        check_installation()
+        discovery = __file__ == DISCOVER_WRAPPER
+        runtime = DISCOVER_RUNTIME if discovery else EXPORT_RUNTIME
+        modules = MODULES | {"artifact_pending.py"} if discovery else MODULES
+        check_installation(__file__, runtime, modules)
         os.chdir("/")
         sys.dont_write_bytecode = True
-        sys.path.insert(0, RUNTIME)
-        from agent_platform.artifact_remote import worker_main
+        sys.path.insert(0, runtime)
+        if discovery:
+            from agent_platform.artifact_pending import worker_main
+        else:
+            from agent_platform.artifact_remote import worker_main
 
         return worker_main()
     except (OSError, ValueError, ImportError):
