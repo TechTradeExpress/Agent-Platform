@@ -183,3 +183,7 @@ Proceed to a separately approved worker02 and multi-host check only after
 independent review of the first result. These live SSH/sudo and on-host
 permission checks are **NOT_RUN** by the source tests. Fake SSH and temporary
 filesystem fixtures establish only the offline protocol and source checks.
+
+With ART-05, an absent default plan selects interactive discovery. Explicit
+plans retain the ART-04 workflow. See the
+[pending discovery and reconciliation procedure](artifact-pending-queue.md).
