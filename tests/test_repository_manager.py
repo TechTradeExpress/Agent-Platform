@@ -1042,7 +1042,10 @@ def test_audit_events_during_parsing_contain_no_filesystem_network_or_process_ca
 
 def other_sources():
     for path in sorted((ROOT / "src/agent_platform").glob("*.py")):
-        if path != MODULE and path.name != "repository_inspector.py":
+        if path != MODULE and path.name not in (
+            "repository_inspector.py",
+            "repository_planner.py",
+        ):
             yield path
 
 
@@ -1097,8 +1100,12 @@ def test_only_one_top_level_model_module_and_no_nested_or_glob_evasion():
         for p in (ROOT / "src/agent_platform").rglob("*repository*")
         if "__pycache__" not in p.parts
     )
-    # RM-04 adds the one read-only inspector that consumes the model.
-    assert found == ["repository_inspector.py", "repository_manager.py"]
+    # RM-04 adds the read-only inspector and RM-05 the offline planner; both consume it.
+    assert found == [
+        "repository_inspector.py",
+        "repository_manager.py",
+        "repository_planner.py",
+    ]
 
 
 # --- documentation contract ---------------------------------------------------
@@ -3394,7 +3401,7 @@ def test_identity_fixture_is_incomplete_and_is_not_compliant():
     assert rm.summarize(DESIRED_R, inc, derive_all(DESIRED_R, inc)) is R.UNVERIFIED
 
 
-def test_only_the_rm04_inspector_imports_the_model():
+def test_only_the_rm04_inspector_and_rm05_planner_import_the_model():
     importers = []
     for path in sorted((ROOT / "src/agent_platform").glob("*.py")):
         tree = ast.parse(path.read_text())
@@ -3406,4 +3413,7 @@ def test_only_the_rm04_inspector_imports_the_model():
                 names = [node.module or ""] + [a.name for a in node.names]
             if any("repository_manager" in n for n in names):
                 importers.append(path.name)
-    assert sorted(set(importers)) == ["repository_inspector.py"]
+    assert sorted(set(importers)) == [
+        "repository_inspector.py",
+        "repository_planner.py",
+    ]

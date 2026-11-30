@@ -3278,11 +3278,16 @@ def test_the_module_is_source_only_and_absent_from_every_package_surface():
 
 
 def test_no_other_module_names_the_inspector_and_only_it_imports_the_model():
+    # RM-05's offline planner is the one consumer of the inspector's output types
+    planner = "repository_planner.py"
     for path in sorted((ROOT / "src/agent_platform").glob("*.py")):
-        if path != MODULE:
+        if path != MODULE and path.name != planner:
             assert "repository_inspector" not in path.read_text(), path
     for pkg_file in (ROOT / "src/agent_platform").rglob("*.py"):
-        if pkg_file != MODULE and pkg_file.name != "repository_manager.py":
+        if pkg_file not in (MODULE,) and pkg_file.name not in (
+            "repository_manager.py",
+            planner,
+        ):
             assert "repository_manager" not in pkg_file.read_text(), pkg_file
 
 

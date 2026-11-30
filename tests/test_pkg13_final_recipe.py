@@ -753,6 +753,7 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
         "worker_publish_recovery_paths",
         "repository_manager",
         "repository_inspector",
+        "repository_planner",
     ):
         (historical / f"src/agent_platform/{module}.py").unlink()
     before = parent.build(

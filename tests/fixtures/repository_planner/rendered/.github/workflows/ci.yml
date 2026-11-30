@@ -1,0 +1,26 @@
+name: ci
+on:
+  pull_request:
+  push:
+    branches: ["main"]
+permissions:
+  contents: read
+jobs:
+  job_1:
+    name: "checks"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: fail closed until a reviewed check replaces this placeholder
+        run: |
+          echo "Placeholder check: not implemented, failing on purpose." >&2
+          exit 1
+  job_2:
+    name: "lifecycle"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: fail closed until a reviewed check replaces this placeholder
+        run: |
+          echo "Placeholder check: not implemented, failing on purpose." >&2
+          exit 1
