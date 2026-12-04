@@ -16,6 +16,7 @@ import pytest
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import padding, rsa
 
+from agent_platform import standard_publisher as standard
 from agent_platform import worker_publish_artifact as a
 from agent_platform import worker_publish_io as io
 from agent_platform import worker_publish_operator as op
@@ -2546,3 +2547,174 @@ def test_signer_output_sync_and_no_replacement(tmp_path, monkeypatch, failing_sy
     result = tmp_path / "app-jwt"
     assert result.read_bytes() == b"synthetic"
     assert stat.S_IMODE(result.stat().st_mode) == 0o400
+
+
+@pytest.fixture
+def standard_job():
+    data, head, tree, _ = artifact()
+    values = job_for(data, head, tree)
+    values.update(
+        contract=standard.CONTRACT,
+        repository=p.REPOSITORY,
+        main_app_update_denied=True,
+    )
+    return {key: values[key] for key in standard.FIELDS}, data
+
+
+def prepare_standard(monkeypatch, job_data):
+    job, data = job_data
+    reads = []
+
+    def read(path, *args, **kwargs):
+        reads.append(path)
+        return {
+            str(standard.JOB): a.encoded(job),
+            str(standard.ARTIFACT): data,
+            str(standard.KEY): b"FAKE_PEM_NOT_A_REAL_KEY",
+        }[path]
+
+    monkeypatch.setattr(standard, "read_file", read)
+    return reads
+
+
+def test_standard_preview_and_untrusted_execute_are_inert(
+    monkeypatch, capsys, standard_job
+):
+    reads = prepare_standard(monkeypatch, standard_job)
+    monkeypatch.setattr(standard, "trusted_process", lambda: a.need(False))
+    assert standard.main([]) == 0
+    assert json.loads(capsys.readouterr().out)["status"] == "DRY_RUN"
+    assert standard.main(["--execute"]) == 1
+    assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+    assert set(reads) == {str(standard.JOB), str(standard.ARTIFACT)}
+
+
+def test_standard_worker_uid_cannot_use_publisher_identity(monkeypatch):
+    identities = {
+        "agentdev": SimpleNamespace(pw_uid=1000, pw_gid=1000),
+        "ap-publisher": SimpleNamespace(pw_uid=1001, pw_gid=1001),
+    }
+    monkeypatch.setattr(standard.pwd, "getpwnam", identities.__getitem__)
+    monkeypatch.setattr(standard.os, "getresuid", lambda: (1000, 1000, 1000))
+    with pytest.raises(a.Blocked):
+        standard.trusted_process()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"repository": "example/elsewhere"},
+        {"ref": "refs/heads/main"},
+        {"ref": "refs/heads/feature/issue-99-fixture"},
+        {"main_app_update_denied": False},
+        {"expires": 0},
+        {"app_id": 1},
+        {"operation": "update"},
+        {"old": "b" * 40},
+        {"base": "e" * 40},
+        {"head": "e" * 40},
+    ],
+)
+def test_standard_refuses_wrong_approval_before_key(
+    monkeypatch, capsys, standard_job, change
+):
+    job, _ = standard_job
+    job.update(change)
+    reads = prepare_standard(monkeypatch, standard_job)
+    assert standard.main(["--execute"]) == 1
+    assert str(standard.KEY) not in reads
+    assert json.loads(capsys.readouterr().out)["status"] == "BLOCKED"
+
+
+@pytest.mark.parametrize(
+    ("scenario", "expected"),
+    [
+        ("ok", "PUBLISHED"),
+        ("wrong_repo", "BLOCKED"),
+        ("wrong_base", "BLOCKED"),
+        ("unprotected", "BLOCKED"),
+        ("occupied", "BLOCKED"),
+        ("wrong_app", "BLOCKED"),
+        ("wrong_pr_author", "UNKNOWN_NEEDS_HUMAN"),
+        ("wrong_pr_app", "UNKNOWN_NEEDS_HUMAN"),
+        ("lost_draft", "UNKNOWN_NEEDS_HUMAN"),
+    ],
+)
+def test_standard_execute_uses_fixed_app_draft_transaction(
+    monkeypatch, capsys, standard_job, store, scenario, expected
+):
+    journal, path = store
+    approved, _ = standard_job
+    prepare_standard(monkeypatch, standard_job)
+    job = standard.validate_job(approved, int(time.time()))
+    wire = Wire(journal, job)
+    monkeypatch.setattr(standard, "trusted_process", lambda: 1000)
+    monkeypatch.setattr(standard.HTTPS, "homelab", lambda ip: wire)
+    monkeypatch.setattr(
+        standard,
+        "Journal",
+        lambda path, pin: SimpleNamespace(
+            **dict(events=journal.events),
+            admissible=journal.admissible,
+            claim=journal.claim,
+            append=journal.append,
+            close=lambda: None,
+            poisoned=False,
+        ),
+    )
+    monkeypatch.setattr(
+        standard.serialization, "load_pem_private_key", lambda raw, password: object()
+    )
+    monkeypatch.setattr(standard, "jwt_for", lambda *args: b"JWT_FAKE")
+    if scenario == "wrong_repo":
+        wire.mutate = lambda route, value: (
+            value | {"id": 99} if route == p.ROOT else value
+        )
+    elif scenario in ("wrong_base", "unprotected"):
+        wire.mutate = lambda route, value: (
+            value | {"protected": False}
+            if scenario == "unprotected" and route == p.ROOT + "/branches/main"
+            else value | {"object": {"sha": "e" * 40, "type": "commit"}}
+            if scenario == "wrong_base" and route == p.ROOT + "/git/ref/heads/main"
+            else value
+        )
+    elif scenario == "wrong_app":
+        wire.mutate = lambda route, value: (
+            value | {"id": 1} if route == "/app" else value
+        )
+    elif scenario == "occupied":
+        wire.tip = "e" * 40
+    elif scenario == "wrong_pr_author":
+        wire.mutate = lambda route, value: (
+            value | {"user": {"id": 1, "login": "wrong[bot]"}}
+            if route.startswith(p.ROOT + "/pulls/")
+            else value
+        )
+    elif scenario == "wrong_pr_app":
+        wire.mutate = lambda route, value: (
+            value | {"performed_via_github_app": {"id": 1}}
+            if route == p.ROOT + f"/issues/{wire.pr_number}"
+            else value
+        )
+    elif scenario == "lost_draft":
+        wire.fail = p.ROOT + "/pulls"
+
+    assert standard.main(["--execute"]) == (0 if expected == "PUBLISHED" else 1)
+    output = capsys.readouterr().out
+    result = json.loads(output)
+    assert result["status"] == expected
+    assert "FAKE" not in output
+    if expected == "BLOCKED":
+        assert path.read_bytes() == b""
+        assert all(method == "GET" for method, _ in wire.calls)
+    else:
+        assert wire.tip == job["head"]
+        assert wire.calls.count(("POST", p.ROOT + "/pulls")) == 1
+        assert wire.calls.count(("DELETE", "/installation/token")) == 1
+        if expected == "UNKNOWN_NEEDS_HUMAN":
+            journal_bytes = path.read_bytes()
+            calls = list(wire.calls)
+            assert standard.main(["--execute"]) == 1
+            assert path.read_bytes() == journal_bytes and wire.calls == calls
+        else:
+            assert result["head"] == job["head"] and result["pr"] == wire.pr_number
