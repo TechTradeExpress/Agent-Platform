@@ -10,6 +10,9 @@ CLI retains responsibility for SSH, export and terminal approval.
 art() { python3 -m agent_platform.artifact_operator "$@"; }
 ```
 
+For source-only task preparation and enrollment readiness, see
+[ART-09 supervised task preparation](artifact-task-preparation.md).
+
 ## Administrator
 
 Obtain an independently verified private snapshot of the active policy in an

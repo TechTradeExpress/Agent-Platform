@@ -64,7 +64,7 @@ MODULES = {
 }
 SOURCE_ONLY = frozenset(
     """_native_canary_probe _sandbox artifact_export artifact_files artifact_pending
-artifact_operator artifact_pending_state artifact_pull artifact_remote
+artifact_operator artifact_pending_state artifact_prepare artifact_pull artifact_remote
 broker broker_policy
 claude_adapter control_plane_artifact_handoff control_plane_fixture
 control_plane_local_runner
