@@ -760,6 +760,7 @@ def test_shared_staging_preserves_historical_bytes_except_pub03(fixture, tmp_pat
         "artifact_operator",
         "artifact_pull",
         "artifact_remote",
+        "control_plane_artifact_handoff",
         "standard_publisher",
         "worker_publish_operator",
         "worker_publish_reconciliation",
