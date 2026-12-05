@@ -20,6 +20,11 @@ ROOT = Path("/etc/ap-standard-publisher")
 JOB = ROOT / "job.json"
 ARTIFACT = ROOT / "candidate.json"
 KEY = ROOT / "private" / "worker01.pem"
+RECONCILIATION = ROOT / "pre-ref-approval.json"
+OBSERVATION = ROOT / "pre-ref-observation.json"
+ABORTED = "ABORTED_RECONCILED"
+PRE_REF_DISPOSITION = "PRE_REF_BLOB_PRESENT_REVOKED"
+RECONCILIATION_PINS = {"job_sha256", "journal_sha256", "observation_sha256"}
 JOURNAL = "/var/lib/ap-standard-publisher/journal"
 CONTRACT = "standard-worker01"
 FIELDS = {
@@ -101,6 +106,99 @@ def trusted_process():
         read_file(str(Path(__file__).parent / (name + ".py")), 0, 128 * 1024)
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     return uid
+
+
+class StandardJournal(Journal):
+    """Recognize only the verified first-attempt abort in the Standard store."""
+
+    def admissible(self, job, *, signer=False):
+        records = [event["record"] for event in self.events]
+        aborts = [
+            i for i, record in enumerate(records) if record.get("phase") == ABORTED
+        ]
+        if not aborts:
+            return super().admissible(job, signer=signer)
+
+        art.need(not signer and aborts == [6])
+        claim, marker = records[0], records[6]
+        prefix = b"".join(art.encoded(event) + b"\n" for event in self.events[:6])
+        art.need(
+            set(marker)
+            == RECONCILIATION_PINS
+            | {"phase", "disposition", "job", "candidate_sha256", "ref", "oid"}
+            and set(claim) == {"phase", "job", "ref", "issue", "head"}
+            and claim["phase"] == "CLAIM"
+            and marker["disposition"] == PRE_REF_DISPOSITION
+            and all(
+                is_digest(marker[key])
+                for key in RECONCILIATION_PINS | {"candidate_sha256"}
+            )
+            and marker["job"] == claim.get("job")
+            and marker["ref"] == claim.get("ref")
+            and art.sha(marker["oid"])
+            and marker["journal_sha256"] == art.digest(prefix)
+            and prefix == pre_ref_history(claim, marker["oid"])
+        )
+        reconciled = prefix + art.encoded(self.events[6]) + b"\n"
+        art.need(os.pread(self.fd, len(reconciled), 0) == reconciled)
+        later = records[7:]
+        art.need(not later or later[-1].get("phase") == "COMPLETE")
+        art.need(not any(record.get("job") == job["id"] for record in records))
+        # Standard only creates. A reconciled abort has no ref or PR to update.
+        art.need(
+            not any(
+                record.get("ref") == job["ref"] or record.get("issue") == job["issue"]
+                for record in later
+            )
+        )
+
+    def reconcile(self, job, candidate, observation, pins, authorize):
+        snapshot = os.pread(self.fd, self.size + 1, 0)
+        art.need(art.digest(observation) == pins["observation_sha256"])
+        result = reconcile_pre_ref(
+            job,
+            candidate,
+            snapshot,
+            observation,
+            job_sha=pins["job_sha256"],
+            journal_sha=pins["journal_sha256"],
+        )
+        authorize()
+        art.need(os.pread(self.fd, self.size + 1, 0) == snapshot)
+        self.append({"phase": ABORTED, **result})
+        expected = snapshot + art.encoded(self.events[-1]) + b"\n"
+        art.need(os.pread(self.fd, self.size + 1, 0) == expected)
+        return {
+            "status": ABORTED,
+            **result,
+            "next_journal_sha256": art.digest(expected),
+        }
+
+
+def pre_ref_history(claim, oid):
+    def effect_record(phase, operation, payload):
+        return {
+            "phase": phase,
+            "job": claim["job"],
+            "operation": operation,
+            "digest": art.digest(payload),
+        }
+
+    records = [
+        claim,
+        effect_record("UNKNOWN", "mint", art.encoded(pub.REPO_ID)),
+        effect_record("CONFIRMED", "mint", b"token_issued"),
+        effect_record("UNKNOWN", "object", art.encoded(oid)),
+        effect_record("UNKNOWN", "revoke", art.encoded(pub.REPO_ID)),
+        effect_record("CONFIRMED", "revoke", b"revoked"),
+    ]
+    expected = []
+    previous = art.digest(b"")
+    for record in records:
+        raw = art.encoded({"previous": previous, "record": record})
+        expected.append(raw + b"\n")
+        previous = art.digest(raw)
+    return b"".join(expected)
 
 
 def publish(job, order, inventory, client, jwt, journal, authorize):
@@ -253,40 +351,17 @@ def reconcile_pre_ref(
         and proof["object_status"] == 200
     )
 
-    def effect_record(phase, operation, payload):
-        return {
-            "phase": phase,
-            "job": job["id"],
-            "operation": operation,
-            "digest": art.digest(payload),
-        }
-
-    # The observed case started from an empty journal. Exact canonical bytes
-    # exclude other attempts, ref/PR activity, extra minting and incomplete cleanup.
-    records = [
-        {
-            "phase": "CLAIM",
-            "job": job["id"],
-            "ref": job["ref"],
-            "issue": job["issue"],
-            "head": job["head"],
-        },
-        effect_record("UNKNOWN", "mint", art.encoded(pub.REPO_ID)),
-        effect_record("CONFIRMED", "mint", b"token_issued"),
-        effect_record("UNKNOWN", "object", art.encoded(oid)),
-        effect_record("UNKNOWN", "revoke", art.encoded(pub.REPO_ID)),
-        effect_record("CONFIRMED", "revoke", b"revoked"),
-    ]
-    expected = []
-    previous = empty
-    for record in records:
-        raw = art.encoded({"previous": previous, "record": record})
-        expected.append(raw + b"\n")
-        previous = art.digest(raw)
-    art.need(journal == b"".join(expected))
+    claim = {
+        "phase": "CLAIM",
+        "job": job["id"],
+        "ref": job["ref"],
+        "issue": job["issue"],
+        "head": job["head"],
+    }
+    art.need(journal == pre_ref_history(claim, oid))
     pub.Client(job, objects, None).check_readback(oid, value, pub.FailureStage.READBACK)
     return {
-        "disposition": "PRE_REF_BLOB_PRESENT_REVOKED",
+        "disposition": PRE_REF_DISPOSITION,
         "job": job["id"],
         "job_sha256": job_sha,
         "journal_sha256": journal_sha,
@@ -312,15 +387,58 @@ def diagnostic(exc):
     return result
 
 
+def is_digest(value):
+    return type(value) is str and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+
+def reconciliation_pins(raw, now):
+    approval = art.decode(raw)
+    art.need(
+        type(approval) is dict and set(approval) == RECONCILIATION_PINS | {"expires"}
+    )
+    expires = approval["expires"]
+    art.need(type(expires) is int and now < expires <= now + 300)
+    art.need(all(is_digest(approval[field]) for field in RECONCILIATION_PINS))
+    return approval
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument(
         "--execute", action="store_true", help="Run the approved one-shot job"
+    )
+    action.add_argument(
+        "--reconcile-pre-ref",
+        action="store_true",
+        help="Append the operator-approved first-attempt pre-ref disposition",
     )
     args = parser.parse_args(argv)
     journal = None
     start = None
     try:
+        if args.reconcile_pre_ref:
+            trusted_process()
+            approval = read_file(str(RECONCILIATION), 0, 2048)
+            pins = reconciliation_pins(approval, int(time.time()))
+            journal = StandardJournal(JOURNAL, pins["journal_sha256"])
+            start = len(journal.events)
+
+            def authorize_reconciliation():
+                art.need(
+                    read_file(str(RECONCILIATION), 0, 2048) == approval
+                    and int(time.time()) < pins["expires"]
+                )
+
+            result = journal.reconcile(
+                read_file(str(JOB), 0, 16384),
+                read_file(str(ARTIFACT), 0, art.MAX_WIRE),
+                read_file(str(OBSERVATION), 0, 6 * 1024 * 1024),
+                pins,
+                authorize_reconciliation,
+            )
+            print(art.encoded({**result, "contract": CONTRACT}).decode())
+            return 0
         original = read_file(str(JOB), 0, 16384)
         job = validate_job(art.decode(original), int(time.time()))
         wire = HTTPS.homelab(job["github_ipv4"])
@@ -351,7 +469,7 @@ def main(argv=None):
                 )
 
             authorize()
-            journal = Journal(JOURNAL, job["journal_sha256"])
+            journal = StandardJournal(JOURNAL, job["journal_sha256"])
             journal.admissible(job)
             start = len(journal.events)
             key = serialization.load_pem_private_key(

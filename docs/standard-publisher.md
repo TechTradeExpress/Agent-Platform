@@ -159,18 +159,36 @@ Supply a bounded JSON record containing `repo_id`, `ref_route`, `ref_status`,
 `object`. The routes are the repository API paths, including the exact query
 string produced by the Standard head filter.
 
-In an offline reviewed checkout, pass the four retained byte strings in order
-(job, candidate, journal, observation) to
-`standard_publisher.reconcile_pre_ref`, supplying the independently pinned
-`job_sha` and `journal_sha`. Retain its returned
-`PRE_REF_BLOB_PRESENT_REVOKED` disposition as a new create-only evidence
-record beside the input digests. The verifier checks the exact six-event
-history, candidate identities and blob contents. The evidence record depends
-on the operator's independently established GitHub observations. Stop on
-any mismatch or ambiguous ref, PR, token, or object evidence.
+With the writer still stopped, keep the exact failed inputs at the Standard
+`job.json` and `candidate.json` paths. Stage the reviewed observation as
+`/etc/ap-standard-publisher/pre-ref-observation.json`. Use the same root
+ownership and publisher read-only access required for the Standard job.
+Record the three independently verified SHA256 pins for the failed job,
+six-event journal and contemporaneous observation. In the trusted administrator
+session, create the short-lived approval with those pins:
 
-The disposition leaves the original UNKNOWN event and journal digest intact.
-The existing journal still blocks admission. A future attempt requires fresh
-approval and a separately reviewed way to admit a new job while preserving
-this history. Retain the existing journal and any recorded disposition
-through that review.
+```sh
+jq -n --arg job "$failed_job_sha256" --arg journal "$failed_journal_sha256" \
+  --arg observation "$observation_sha256" --argjson expires "$(( $(date +%s) + 240 ))" \
+  '{job_sha256:$job,journal_sha256:$journal,observation_sha256:$observation,expires:$expires}' \
+  > "$review_dir/pre-ref-approval.json"
+install -o root -g "$(id -gn ap-publisher)" -m 0640 \
+  "$review_dir/pre-ref-approval.json" /etc/ap-standard-publisher/pre-ref-approval.json
+standard --reconcile-pre-ref
+```
+
+Use the reviewed Standard entry point and the `standard` shell function from
+the worker01 procedure above. Reconciliation checks the retained job,
+candidate, locked journal and observation offline. It appends one
+`ABORTED_RECONCILED` event after the original UNKNOWN operation and confirmed
+revocation, then reports `next_journal_sha256`. Keep the stdout, original
+digest, proof and approval with the operator evidence. Check the returned
+digest independently against the journal after the command exits. If the
+command reports an uncertain append, or any ref, PR, token, or object evidence
+is ambiguous, stop and retain the bytes for review.
+
+For a new attempt on Issue #232, prepare and independently review a new
+candidate on current `main`. Repeat the worker01 approval procedure with a
+fresh job ID, expiry and the verified `next_journal_sha256`. Recheck remote
+state, repository protection and App scope at that time. The reconciled job
+ID is permanently spent. A new uncertain job blocks the journal again.
