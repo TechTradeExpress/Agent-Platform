@@ -1,0 +1,124 @@
+# Standard Publisher for the supervised MVP
+
+Standard Publisher gives the operator a one-shot path from an independently
+reviewed worker01 feature commit to one App-authored Draft PR. It uses the
+existing AP-WP/1 exporter, exact-object validation, GitHub App client, scoped
+installation token, non-force branch creation, Draft verification and local
+journal format. A reviewed root-owned job is the operator approval. The
+private key is confined to the separate publisher account by OS permissions.
+Startup is a local dry run. The Standard command is source-only and has no
+service, timer or integration with run/resume. Debian release and installed
+role inventories retain their existing contract.
+
+| Prerequisite | Standard Publisher decision |
+| --- | --- |
+| [#73](https://github.com/TechTradeExpress/Agent-Platform/issues/73) | Before live use, the operator approves the exact target and verifies effective main rules, App denial and human-only merge. The runtime verifies remote repository, current main and the protected flag. The operator verifies effective bypass policy using authenticated settings. |
+| [#108](https://github.com/TechTradeExpress/Agent-Platform/issues/108) | Reuse the one-shot App transaction. Its outstanding independently verified worker01 and worker02 pilots remain tracked. This command supports the worker01 create case. |
+| [#169](https://github.com/TechTradeExpress/Agent-Platform/issues/169) | The next live milestone is a fresh, separately approved worker01 Draft. Preserve earlier attempts and reconcile relevant remote state before choosing the pilot Issue and branch. |
+| [#183](https://github.com/TechTradeExpress/Agent-Platform/issues/183) | Suspend the hardened recovery rehearsal and preserve its evidence, frozen v4 case, credential paths, journals, units and NO-GO gates. Standard has its own paths. |
+| [#168](https://github.com/TechTradeExpress/Agent-Platform/issues/168) | Final Debian release remains BLOCKED. Source review and a Draft pilot confer no release authority. |
+
+Native and legacy execution remain SUBSCRIPTION_ISOLATION_BLOCKED with public
+exit 13. Autonomous publication remains LIVE_NO_GO. Operator approval,
+independent review and human-only merge remain separate.
+
+## Worker01 smoke test after separate live approval
+
+1. Confirm the exact approved target and effective settings in a trusted
+   administrator session. This entry point pins the existing worker01 App and
+   `TechTradeExpress/Agent-Platform`. If an approved test repository is preferred,
+   use an independently reviewed target binding before any execution. Verify the
+   App installation selects this repository only, has the existing three grants,
+   cannot bypass main rules or merge, and retains no unrelated access. Confirm
+   the target Issue is open and the selected feature ref and any historical PR
+   for that ref are absent. Review the exact base SHA, feature ref, commit, tree
+   and artifact SHA256. Use a fresh unsigned single-parent UTC worker01 commit
+   with the approved current main as its parent and unchanged workflow files.
+
+2. As the coding user, export the inert candidate and give only the artifact and
+   its recorded pins to the operator.
+
+   ```sh
+   /usr/libexec/ap-worker-publisher-export --repository "$worktree" \
+     --head "$reviewed_head" --output "$candidate"
+   sha256sum -- "$candidate"
+   ```
+
+3. Under separate host approval, the administrator stages the reviewed
+   `agent_platform` modules `__init__`, `standard_publisher`, `worker_publisher`,
+   `worker_publish_artifact`, `worker_publish_io` and `worker_publish_signer` in
+   `/usr/local/lib/agent-platform-standard/agent_platform`. Use a root-owned
+   nonwritable-to-others tree and the trusted system Python and cryptography.
+   Verify the existing `ap-publisher` account has its own nonroot UID/GID and
+   that `agentdev` cannot assume it or access its private files. Stage
+   `/etc/ap-standard-publisher/{job,candidate}.json` as root-owned, singly
+   linked files, readable by `ap-publisher` and writable only by root. The
+   administrator provisions the approved worker01 App key at
+   `/etc/ap-standard-publisher/private/worker01.pem` with that publisher as
+   owner, mode 0400 and a publisher-owned 0700 private directory. Keep the
+   frozen v4 inputs and existing signer and publisher journals intact. For a
+   first Standard operation only, provision
+   `/var/lib/ap-standard-publisher/journal` as an empty publisher-owned 0600
+   file in the publisher-owned 0700 directory. Preserve that journal thereafter.
+
+4. Prepare the root-owned job using these exact fields. Replace placeholders
+   with independently observed metadata or exact review values. Set
+   `main_app_update_denied` only after authenticated review of the effective
+   main protection and App bypass settings for this exact target. Use a fresh
+   random 32-character lowercase hexadecimal job ID, an expiry in Unix seconds
+   within five minutes and the current Standard journal digest. Resolve and
+   verify a public IPv4 for `api.github.com`. The transport pins that address
+   for the operation and checks the GitHub TLS hostname.
+
+   ```json
+   {
+     "contract": "standard-worker01",
+     "repository": "TechTradeExpress/Agent-Platform",
+     "repo_node": "REVIEWED_REPOSITORY_NODE_ID",
+     "owner_id": 0,
+     "app_owner_id": 0,
+     "bot_id": 0,
+     "issue": 0,
+     "issue_id": 0,
+     "ref": "refs/heads/feature/issue-N-worker01-draft-pilot",
+     "base": "REVIEWED_MAIN_SHA",
+     "head": "REVIEWED_FEATURE_SHA",
+     "tree": "REVIEWED_TREE_SHA",
+     "artifact_sha256": "REVIEWED_ARTIFACT_SHA256",
+     "github_ipv4": "VERIFIED_PUBLIC_IPV4",
+     "id": "FRESH_JOB_ID",
+     "expires": 0,
+     "journal_sha256": "CURRENT_STANDARD_JOURNAL_SHA256",
+     "main_app_update_denied": false
+   }
+   ```
+
+5. From a trusted administrator session, run the preview under the existing
+   publisher identity. Compare its repository, Issue, base, feature ref,
+   commit, tree and artifact digest with the approval. After separately
+   authorizing the write, invoke the same command once with `--execute`.
+   Use the platform's existing administrator account-switch mechanism,
+   without granting access to the coding user. One example from an already
+   authorized root shell uses `runuser`.
+
+   ```sh
+   standard() {
+     /usr/sbin/runuser -u ap-publisher -- /usr/bin/env -i \
+       /usr/bin/python3 -I -B -c \
+       'import sys; sys.path.insert(0, "/usr/local/lib/agent-platform-standard"); from agent_platform.standard_publisher import main; raise SystemExit(main())' "$@"
+   }
+   standard
+   standard --execute
+   ```
+
+6. In the maintainer's GitHub session, independently confirm the exact remote
+   feature SHA, Draft status, same-repo `main` base, Issue linkage and
+   `tte-agent-worker01[bot]` author and App attribution. Git commit authorship
+   is separate. Leave the PR Draft for independent review. If the command
+   reports `UNKNOWN_NEEDS_HUMAN`, loses a response, or disagrees with remote
+   observations, stop and inspect the remote ref, PR and journal before any
+   further action. Preserve the journal and job. The runner never retries an
+   ambiguous write. Only the human maintainer merges.
+
+Offline tests exercise the fixed transport interface with fixtures. Host
+isolation, effective App policy and a real Draft require the operator pilot.
