@@ -313,6 +313,8 @@ class Wire:
             status, value = 201, {"sha": s}
         elif "/git/" in path:
             s = path.rsplit("/", 1)[-1]
+            if s not in self.objects:
+                return 404, None
             kind, payload = self.objects[s]
             value = {"sha": s}
             if kind == "blob":
@@ -2638,6 +2640,13 @@ def test_standard_refuses_wrong_approval_before_key(
         ("wrong_pr_author", "UNKNOWN_NEEDS_HUMAN"),
         ("wrong_pr_app", "UNKNOWN_NEEDS_HUMAN"),
         ("lost_draft", "UNKNOWN_NEEDS_HUMAN"),
+        ("existing", "PUBLISHED"),
+        ("probe_null", "UNKNOWN_NEEDS_HUMAN"),
+        ("probe_mismatch", "UNKNOWN_NEEDS_HUMAN"),
+        ("post_status", "UNKNOWN_NEEDS_HUMAN"),
+        ("post_timeout", "UNKNOWN_NEEDS_HUMAN"),
+        ("post_and_cleanup_timeout", "UNKNOWN_NEEDS_HUMAN"),
+        ("readback_mismatch", "UNKNOWN_NEEDS_HUMAN"),
     ],
 )
 def test_standard_execute_uses_fixed_app_draft_transaction(
@@ -2699,11 +2708,145 @@ def test_standard_execute_uses_fixed_app_draft_transaction(
     elif scenario == "lost_draft":
         wire.fail = p.ROOT + "/pulls"
 
+    objects, order, _, _ = a.validate(
+        standard_job[1], job["head"], job["tree"], job["base"]
+    )
+    oid = order[0]
+    kind, payload = objects[oid]
+    assert kind == "blob"
+    upload = p.ROOT + "/git/blobs"
+    readback = upload + "/" + oid
+    if scenario == "existing":
+        wire.objects.update(objects)
+    elif scenario == "probe_null":
+        original = wire.exchange
+
+        def null_probe(method, path, *args):
+            result = original(method, path, *args)
+            return (200, None) if path == readback else result
+
+        wire.exchange = null_probe
+    elif scenario == "probe_mismatch":
+        wire.objects[oid] = ("blob", b"FAKE mismatched object")
+    elif scenario in {
+        "post_timeout",
+        "post_status",
+        "post_and_cleanup_timeout",
+        "readback_mismatch",
+    }:
+        original = wire.exchange
+
+        def fault(method, path, *args):
+            result = original(method, path, *args)
+            if path == upload:
+                if scenario in {"post_timeout", "post_and_cleanup_timeout"}:
+                    raise TimeoutError("FAKE_PRIVATE POST reply lost")
+                if scenario == "post_status":
+                    return 422, {"message": "FAKE_PRIVATE response"}
+            if (
+                path == readback
+                and result[0] == 200
+                and scenario == "readback_mismatch"
+            ):
+                return 200, result[1] | {"content": "YmFk"}
+            if path == "/installation/token" and scenario == "post_and_cleanup_timeout":
+                raise TimeoutError("FAKE_PRIVATE revoke reply lost")
+            return result
+
+        wire.exchange = fault
+
     assert standard.main(["--execute"]) == (0 if expected == "PUBLISHED" else 1)
     output = capsys.readouterr().out
     result = json.loads(output)
     assert result["status"] == expected
     assert "FAKE" not in output
+    failures = {
+        "probe_null": ("object_probe", "invalid_response", 0),
+        "probe_mismatch": ("object_probe", "object_content_mismatch", 0),
+        "post_status": ("object_post_response", "unexpected_status", 1),
+        "post_timeout": ("object_post", "timeout", 1),
+        "post_and_cleanup_timeout": ("object_post", "timeout", 1),
+        "readback_mismatch": ("object_readback", "object_content_mismatch", 1),
+    }
+    if scenario in failures:
+        stage, reason, writes = failures[scenario]
+        failure = dict(
+            stage=stage, reason=reason, operation="object", kind=kind, oid=oid
+        )
+        if scenario == "post_status":
+            failure["http_status"] = 422
+        assert result["failure"] == failure
+        assert wire.calls.count(("POST", upload)) == writes
+        assert wire.calls.count(("DELETE", "/installation/token")) == 1
+        assert wire.tip is None and wire.pr_number is None
+        before = path.read_bytes()
+        if scenario == "post_and_cleanup_timeout":
+            assert result["cleanup_failure"] == dict(
+                stage="token_revoke", reason="timeout", operation="revoke"
+            )
+        else:
+            assert "cleanup_failure" not in result
+        if scenario == "post_timeout":
+            proof = {
+                "repo_id": p.REPO_ID,
+                "ref_route": p.ROOT + "/git/ref/" + job["ref"][5:],
+                "ref_status": 404,
+                "pulls_route": p.head_pulls(job),
+                "pulls_status": 200,
+                "pulls": [],
+                "object_route": readback,
+                "object_status": 200,
+                "object": {
+                    "sha": oid,
+                    "encoding": "base64",
+                    "content": base64.b64encode(payload).decode(),
+                },
+            }
+            job_data = a.encoded(approved)
+            candidate = standard_job[1]
+
+            def correlate(observation, journal_bytes=before):
+                return standard.reconcile_pre_ref(
+                    job_data,
+                    candidate,
+                    journal_bytes,
+                    a.encoded(observation),
+                    job_sha=a.digest(job_data),
+                    journal_sha=a.digest(journal_bytes),
+                )
+
+            disposition = correlate(proof)
+            assert disposition["disposition"] == "PRE_REF_BLOB_PRESENT_REVOKED"
+            assert disposition["oid"] == oid
+            assert disposition["journal_sha256"] == a.digest(before)
+            for change in (
+                {"ref_status": 200},
+                {"ref_route": proof["ref_route"] + "-other"},
+                {"pulls_status": 404},
+                {"pulls": [{"number": 123}]},
+                {"object_status": 404},
+                {"object": proof["object"] | {"content": "YmFk"}},
+            ):
+                with pytest.raises(a.Blocked):
+                    correlate(proof | change)
+            for ambiguous in (
+                b"\n".join(before.splitlines()[:-1]) + b"\n",
+                before + a.encoded({"phase": "UNKNOWN", "operation": "ref"}) + b"\n",
+            ):
+                with pytest.raises(a.Blocked):
+                    correlate(proof, ambiguous)
+        calls = list(wire.calls)
+        assert standard.main(["--execute"]) == 1
+        assert path.read_bytes() == before and wire.calls == calls
+        return
+    if scenario == "existing":
+        assert not any(
+            method == "POST" and "/git/" in route for method, route in wire.calls
+        )
+        assert all(
+            ("GET", p.ROOT + f"/git/{kind}s/{s}") in wire.calls
+            for s, (kind, _) in objects.items()
+        )
     if expected == "BLOCKED":
         assert path.read_bytes() == b""
         assert all(method == "GET" for method, _ in wire.calls)

@@ -129,6 +129,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
         return result
 
     client.jwt = jwt
+    failure = None
     try:
         authorize()
         client.app()
@@ -137,8 +138,16 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
         journal.claim(job)
         effect("mint", pub.REPO_ID, client.mint)
         for oid in order:
-            if oid not in client.known_objects:
-                effect("object", oid, lambda oid=oid: client.upload(oid))
+            if oid in client.known_objects:
+                continue
+            try:
+                authorize()
+                if not client.verify(oid, allow_missing=True):
+                    effect("object", oid, lambda oid=oid: client.upload(oid))
+            except pub.PublicationFailure as exc:
+                exc.object_kind = client.objects[oid][0]
+                exc.object_oid = oid
+                raise
 
         def create_ref():
             node = client.observe(None)
@@ -156,10 +165,18 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
             return number
 
         pr = effect("draft", job["head"], create_draft)
+    except Exception as exc:
+        failure = exc
+        raise
     finally:
         try:
             if client.token is not None:
-                effect("revoke", pub.REPO_ID, client.revoke, cleanup=True)
+                with pub.diagnose(pub.FailureStage.REVOKE):
+                    effect("revoke", pub.REPO_ID, client.revoke, cleanup=True)
+        except pub.PublicationFailure as cleanup:
+            if failure is None:
+                raise
+            raise failure from cleanup
         finally:
             client.jwt = None
     journal.append(
@@ -178,6 +195,121 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
         "head": job["head"],
         "runtime": "LIVE_NO_GO",
     }
+
+
+def reconcile_pre_ref(
+    job_data, candidate, journal, observation, *, job_sha, journal_sha
+):
+    """Correlate retained first-blob evidence offline. Never admit another run."""
+    for data, limit in (
+        (job_data, 16384),
+        (candidate, art.MAX_WIRE),
+        (journal, 6 * 8192),
+        (observation, 6 * 1024 * 1024),
+    ):
+        art.need(type(data) is bytes and 0 < len(data) <= limit)
+    art.need(art.digest(job_data) == job_sha and art.digest(journal) == journal_sha)
+    retained = art.decode(job_data)
+    # Check the retained schema independently of its now-expired approval.
+    art.need(type(retained) is dict and type(retained.get("expires")) is int)
+    job = validate_job(retained, retained["expires"] - 1)
+    empty = art.digest(b"")
+    art.need(job["journal_sha256"] == empty)
+    art.need(art.digest(candidate) == job["artifact_sha256"])
+    objects, _, _, _ = art.validate(candidate, job["head"], job["tree"], job["base"])
+
+    proof = art.decode(observation)
+    art.need(
+        type(proof) is dict
+        and set(proof)
+        == {
+            "object",
+            "object_status",
+            "ref_route",
+            "ref_status",
+            "pulls",
+            "pulls_status",
+            "pulls_route",
+            "object_route",
+            "repo_id",
+        }
+    )
+    value = proof["object"]
+    art.need(type(value) is dict and art.sha(value.get("sha")))
+    oid = value["sha"]
+    art.need(oid in objects and objects[oid][0] == "blob")
+    art.need(
+        all(
+            type(proof[field]) is int
+            for field in ("repo_id", "ref_status", "pulls_status", "object_status")
+        )
+        and proof["repo_id"] == pub.REPO_ID
+        and proof["ref_route"] == pub.ROOT + "/git/ref/" + job["ref"][5:]
+        and proof["ref_status"] == 404
+        and proof["pulls_route"] == pub.head_pulls(job)
+        and proof["pulls_status"] == 200
+        and proof["pulls"] == []
+        and proof["object_route"] == pub.ROOT + "/git/blobs/" + oid
+        and proof["object_status"] == 200
+    )
+
+    def effect_record(phase, operation, payload):
+        return {
+            "phase": phase,
+            "job": job["id"],
+            "operation": operation,
+            "digest": art.digest(payload),
+        }
+
+    # The observed case started from an empty journal. Exact canonical bytes
+    # exclude other attempts, ref/PR activity, extra minting and incomplete cleanup.
+    records = [
+        {
+            "phase": "CLAIM",
+            "job": job["id"],
+            "ref": job["ref"],
+            "issue": job["issue"],
+            "head": job["head"],
+        },
+        effect_record("UNKNOWN", "mint", art.encoded(pub.REPO_ID)),
+        effect_record("CONFIRMED", "mint", b"token_issued"),
+        effect_record("UNKNOWN", "object", art.encoded(oid)),
+        effect_record("UNKNOWN", "revoke", art.encoded(pub.REPO_ID)),
+        effect_record("CONFIRMED", "revoke", b"revoked"),
+    ]
+    expected = []
+    previous = empty
+    for record in records:
+        raw = art.encoded({"previous": previous, "record": record})
+        expected.append(raw + b"\n")
+        previous = art.digest(raw)
+    art.need(journal == b"".join(expected))
+    pub.Client(job, objects, None).check_readback(oid, value, pub.FailureStage.READBACK)
+    return {
+        "disposition": "PRE_REF_BLOB_PRESENT_REVOKED",
+        "job": job["id"],
+        "job_sha256": job_sha,
+        "journal_sha256": journal_sha,
+        "candidate_sha256": job["artifact_sha256"],
+        "observation_sha256": art.digest(observation),
+        "ref": job["ref"],
+        "oid": oid,
+    }
+
+
+def diagnostic(exc):
+    if not isinstance(exc, pub.PublicationFailure):
+        return {}
+    result = exc.diagnostic()
+    if type(exc.status) is int and 100 <= exc.status <= 599:
+        result["http_status"] = exc.status
+    if exc.stage == pub.FailureStage.REVOKE:
+        result["operation"] = "revoke"
+    elif getattr(exc, "object_kind", None) in ("blob", "tree", "commit") and art.sha(
+        getattr(exc, "object_oid", None)
+    ):
+        result.update(operation="object", kind=exc.object_kind, oid=exc.object_oid)
+    return result
 
 
 def main(argv=None):
@@ -241,12 +373,18 @@ def main(argv=None):
             )
         print(art.encoded({**result, "contract": CONTRACT}).decode())
         return 0
-    except Exception:
+    except Exception as exc:
         uncertain = start is not None and (
             journal.poisoned or len(journal.events) != start
         )
         status = "UNKNOWN_NEEDS_HUMAN" if uncertain else "BLOCKED"
-        print(art.encoded({"contract": CONTRACT, "status": status}).decode())
+        result = {"contract": CONTRACT, "status": status}
+        if failure := diagnostic(exc):
+            result["failure"] = failure
+        if cleanup := diagnostic(exc.__cause__):
+            if cleanup["stage"] == pub.FailureStage.REVOKE:
+                result["cleanup_failure"] = cleanup
+        print(art.encoded(result).decode())
         return 1
     finally:
         if journal is not None:

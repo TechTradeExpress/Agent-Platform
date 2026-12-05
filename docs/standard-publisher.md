@@ -122,3 +122,55 @@ independent review and human-only merge remain separate.
 
 Offline tests exercise the fixed transport interface with fixtures. Host
 isolation, effective App policy and a real Draft require the operator pilot.
+
+## STD-01 first-object stop
+
+STD-01 recorded a confirmed installation-token mint, an UNKNOWN first blob
+operation, and confirmed token revocation. The operator independently found
+the expected blob bytes. The feature ref and Draft PR were absent. This pins
+the stop to the first object's upload or verification sequence. The retained
+evidence does not distinguish an interrupted POST response, a response status
+or shape error, or a failed readback. A later successful blob GET cannot
+retrospectively confirm that sequence.
+
+For a fresh, separately approved attempt, Standard checks an exact object
+before creating it. A 404 permits one POST with the existing journal guards.
+A matching object is reused after verification. A malformed response, wrong
+SHA, mismatched contents, or uncertain POST/readback stops the attempt.
+Failures report the fixed stage and reason, with the operation, object kind,
+OID and HTTP status when available. A revocation failure is reported separately
+when it follows another failure.
+
+### Record the observed pre-ref disposition
+
+Keep the Standard writer stopped. Retain the exact old job, candidate and
+journal bytes under operator custody, and independently pin the job and journal
+SHA256 values. Confirm this was the first attempt on the empty journal and
+that the mint and revoke confirmations belong to that attempt. Reconcile any
+uncertainty about token state or concurrent writers before proceeding.
+
+Use trusted read-only GitHub observations for the exact repository and pinned
+feature ref. Capture the ref GET with status 404 and the all-state PR query
+filtered to that exact head with status 200 and an empty unpaginated list.
+Capture status 200 and the response object for the exact blob GET. Retain the
+source, observation time, and exact routes under independent operator custody.
+Supply a bounded JSON record containing `repo_id`, `ref_route`, `ref_status`,
+`pulls_route`, `pulls_status`, `pulls`, `object_route`, `object_status`, and
+`object`. The routes are the repository API paths, including the exact query
+string produced by the Standard head filter.
+
+In an offline reviewed checkout, pass the four retained byte strings in order
+(job, candidate, journal, observation) to
+`standard_publisher.reconcile_pre_ref`, supplying the independently pinned
+`job_sha` and `journal_sha`. Retain its returned
+`PRE_REF_BLOB_PRESENT_REVOKED` disposition as a new create-only evidence
+record beside the input digests. The verifier checks the exact six-event
+history, candidate identities and blob contents. The evidence record depends
+on the operator's independently established GitHub observations. Stop on
+any mismatch or ambiguous ref, PR, token, or object evidence.
+
+The disposition leaves the original UNKNOWN event and journal digest intact.
+The existing journal still blocks admission. A future attempt requires fresh
+approval and a separately reviewed way to admit a new job while preserving
+this history. Retain the existing journal and any recorded disposition
+through that review.
