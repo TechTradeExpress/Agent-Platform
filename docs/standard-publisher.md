@@ -122,3 +122,73 @@ independent review and human-only merge remain separate.
 
 Offline tests exercise the fixed transport interface with fixtures. Host
 isolation, effective App policy and a real Draft require the operator pilot.
+
+## STD-01 first-object stop
+
+STD-01 recorded a confirmed installation-token mint, an UNKNOWN first blob
+operation, and confirmed token revocation. The operator independently found
+the expected blob bytes. The feature ref and Draft PR were absent. This pins
+the stop to the first object's upload or verification sequence. The retained
+evidence does not distinguish an interrupted POST response, a response status
+or shape error, or a failed readback. A later successful blob GET cannot
+retrospectively confirm that sequence.
+
+For a fresh, separately approved attempt, Standard checks an exact object
+before creating it. A 404 permits one POST with the existing journal guards.
+A matching object is reused after verification. A malformed response, wrong
+SHA, mismatched contents, or uncertain POST/readback stops the attempt.
+Failures report the fixed stage and reason, with the operation, object kind,
+OID and HTTP status when available. A revocation failure is reported separately
+when it follows another failure.
+
+### Record the observed pre-ref disposition
+
+Keep the Standard writer stopped. Retain the exact old job, candidate and
+journal bytes under operator custody, and independently pin the job and journal
+SHA256 values. Confirm this was the first attempt on the empty journal and
+that the mint and revoke confirmations belong to that attempt. Reconcile any
+uncertainty about token state or concurrent writers before proceeding.
+
+Use trusted read-only GitHub observations for the exact repository and pinned
+feature ref. Capture the ref GET with status 404 and the all-state PR query
+filtered to that exact head with status 200 and an empty unpaginated list.
+Capture status 200 and the response object for the exact blob GET. Retain the
+source, observation time, and exact routes under independent operator custody.
+Supply a bounded JSON record containing `repo_id`, `ref_route`, `ref_status`,
+`pulls_route`, `pulls_status`, `pulls`, `object_route`, `object_status`, and
+`object`. The routes are the repository API paths, including the exact query
+string produced by the Standard head filter.
+
+With the writer still stopped, keep the exact failed inputs at the Standard
+`job.json` and `candidate.json` paths. Stage the reviewed observation as
+`/etc/ap-standard-publisher/pre-ref-observation.json`. Use the same root
+ownership and publisher read-only access required for the Standard job.
+Record the three independently verified SHA256 pins for the failed job,
+six-event journal and contemporaneous observation. In the trusted administrator
+session, create the short-lived approval with those pins:
+
+```sh
+jq -n --arg job "$failed_job_sha256" --arg journal "$failed_journal_sha256" \
+  --arg observation "$observation_sha256" --argjson expires "$(( $(date +%s) + 240 ))" \
+  '{job_sha256:$job,journal_sha256:$journal,observation_sha256:$observation,expires:$expires}' \
+  > "$review_dir/pre-ref-approval.json"
+install -o root -g "$(id -gn ap-publisher)" -m 0640 \
+  "$review_dir/pre-ref-approval.json" /etc/ap-standard-publisher/pre-ref-approval.json
+standard --reconcile-pre-ref
+```
+
+Use the reviewed Standard entry point and the `standard` shell function from
+the worker01 procedure above. Reconciliation checks the retained job,
+candidate, locked journal and observation offline. It appends one
+`ABORTED_RECONCILED` event after the original UNKNOWN operation and confirmed
+revocation, then reports `next_journal_sha256`. Keep the stdout, original
+digest, proof and approval with the operator evidence. Check the returned
+digest independently against the journal after the command exits. If the
+command reports an uncertain append, or any ref, PR, token, or object evidence
+is ambiguous, stop and retain the bytes for review.
+
+For a new attempt on Issue #232, prepare and independently review a new
+candidate on current `main`. Repeat the worker01 approval procedure with a
+fresh job ID, expiry and the verified `next_journal_sha256`. Recheck remote
+state, repository protection and App scope at that time. The reconciled job
+ID is permanently spent. A new uncertain job blocks the journal again.

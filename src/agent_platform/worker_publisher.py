@@ -344,6 +344,7 @@ def receipts(job):
 
 
 class FailureStage(StrEnum):
+    PROBE = "object_probe"
     POST = "object_post"
     POST_RESPONSE = "object_post_response"
     READBACK = "object_readback"
@@ -351,10 +352,11 @@ class FailureStage(StrEnum):
 
 
 class PublicationFailure(art.Blocked):
-    def __init__(self, stage: FailureStage, reason: FailureReason):
+    def __init__(self, stage: FailureStage, reason: FailureReason, *, status=None):
         super().__init__()
         self.stage = stage
         self.reason = reason
+        self.status = status
 
     def diagnostic(self):
         return {"stage": self.stage, "reason": self.reason}
@@ -367,7 +369,7 @@ def diagnose(stage, default=FailureReason.UNCLASSIFIED):
     except PublicationFailure:
         raise
     except ExchangeFailure as exc:
-        raise PublicationFailure(stage, exc.reason) from None
+        raise PublicationFailure(stage, exc.reason, status=exc.status) from None
     except TimeoutError:
         raise PublicationFailure(stage, FailureReason.TIMEOUT) from None
     except OSError:
@@ -400,6 +402,7 @@ class Client:
         *,
         jwt=False,
         missing=False,
+        missing_value=None,
         limit=2 * 1024 * 1024,
     ):
         j = self.job
@@ -534,8 +537,8 @@ class Client:
             else 200
         )
         if status != expected_status and not (missing and status == 404):
-            raise ExchangeFailure(FailureReason.STATUS)
-        return None if status == 404 else value
+            raise ExchangeFailure(FailureReason.STATUS, status=status)
+        return missing_value if status == 404 else value
 
     def app(self):
         j = self.job
@@ -765,7 +768,7 @@ class Client:
         except PublicationFailure as exc:
             if exc.reason in (FailureReason.RESPONSE, FailureReason.STATUS):
                 raise PublicationFailure(
-                    FailureStage.POST_RESPONSE, exc.reason
+                    FailureStage.POST_RESPONSE, exc.reason, status=exc.status
                 ) from None
             raise
         with diagnose(FailureStage.POST_RESPONSE):
@@ -773,23 +776,33 @@ class Client:
         self.verify(s)
         return bytes.fromhex(s)
 
-    def verify(self, s):
-        kind, payload = self.objects[s]
-        with diagnose(FailureStage.READBACK):
-            v = self._call(
-                "GET", ROOT + "/git/" + kind + "s/" + s, limit=6 * 1024 * 1024
+    def verify(self, s, *, allow_missing=False):
+        kind, _ = self.objects[s]
+        stage = FailureStage.PROBE if allow_missing else FailureStage.READBACK
+        absent = object()
+        with diagnose(stage):
+            value = self._call(
+                "GET",
+                ROOT + "/git/" + kind + "s/" + s,
+                missing=allow_missing,
+                missing_value=absent,
+                limit=6 * 1024 * 1024,
             )
-            check_object_sha(v, s)
+        if value is absent:
+            return False
+        self.check_readback(s, value, stage)
+        return True if allow_missing else None
+
+    def check_readback(self, s, value, stage):
+        kind, payload = self.objects[s]
+        with diagnose(stage):
+            check_object_sha(value, s)
         try:
-            self._verify_content(kind, payload, v)
+            self._verify_content(kind, payload, value)
         except art.Blocked:
-            raise PublicationFailure(
-                FailureStage.READBACK, FailureReason.CONTENT
-            ) from None
+            raise PublicationFailure(stage, FailureReason.CONTENT) from None
         except (KeyError, TypeError, ValueError, AttributeError):
-            raise PublicationFailure(
-                FailureStage.READBACK, FailureReason.RESPONSE
-            ) from None
+            raise PublicationFailure(stage, FailureReason.RESPONSE) from None
 
     def _verify_content(self, kind, payload, v):
         if kind == "blob":
@@ -864,7 +877,7 @@ class Client:
                 "DELETE", "/installation/token", None, self.token
             )
             if status != 204:
-                raise ExchangeFailure(FailureReason.STATUS)
+                raise ExchangeFailure(FailureReason.STATUS, status=status)
         self.token = None
         return b"revoked"
 

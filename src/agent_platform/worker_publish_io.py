@@ -315,9 +315,10 @@ class FailureReason(StrEnum):
 
 
 class ExchangeFailure(Blocked):
-    def __init__(self, reason: FailureReason):
+    def __init__(self, reason: FailureReason, *, status=None):
         super().__init__()
         self.reason = reason
+        self.status = status
 
 
 class HTTPS:
@@ -448,7 +449,7 @@ class HTTPS:
             # HTTPResponse.read1() can return EOF on a short fixed-length body.
             need(length is None or len(chunks) == length)
             if response.status not in (200, 201, 204, 404):
-                raise ExchangeFailure(FailureReason.STATUS)
+                raise ExchangeFailure(FailureReason.STATUS, status=response.status)
             try:
                 value = None if not chunks else decode(bytes(chunks))
             except ValueError:
