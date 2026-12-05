@@ -2001,7 +2001,7 @@ def test_operator_prepare_uses_only_public_reads_and_exact_artifact(
 
     monkeypatch.setattr(op, "read_file", candidate)
     monkeypatch.setattr(op, "command", lambda argv: expected["github_ipv4"] + " STREAM")
-    monkeypatch.setattr(op.HTTPS, "homelab", lambda ip: wire)
+    monkeypatch.setattr(op.HTTPS, "homelab", lambda ip, **kwargs: wire)
     monkeypatch.setattr(
         op,
         "inspect_journals",
@@ -2658,7 +2658,7 @@ def test_standard_execute_uses_fixed_app_draft_transaction(
     job = standard.validate_job(approved, int(time.time()))
     wire = Wire(journal, job)
     monkeypatch.setattr(standard, "trusted_process", lambda: 1000)
-    monkeypatch.setattr(standard.HTTPS, "homelab", lambda ip: wire)
+    monkeypatch.setattr(standard.HTTPS, "homelab", lambda ip, **kwargs: wire)
     monkeypatch.setattr(
         standard,
         "StandardJournal",
@@ -2775,6 +2775,10 @@ def test_standard_execute_uses_fixed_app_draft_transaction(
         )
         if scenario == "post_status":
             failure["http_status"] = 422
+        if scenario in {"probe_null", "probe_mismatch", "readback_mismatch"}:
+            failure["http_status"] = 200
+        if scenario == "probe_null":
+            failure["response_check"] = "response_schema"
         assert result["failure"] == failure
         assert wire.calls.count(("POST", upload)) == writes
         assert wire.calls.count(("DELETE", "/installation/token")) == 1
@@ -2950,7 +2954,7 @@ def test_standard_reconciled_abort_admits_only_a_fresh_approved_transaction(
         reads.append(name)
         return inputs[name]
 
-    def network_forbidden(ip):
+    def network_forbidden(ip, **kwargs):
         pytest.fail("Reconciliation must not construct a transport")
 
     monkeypatch.setattr(standard, "read_file", read)
@@ -3023,6 +3027,97 @@ def test_standard_reconciled_abort_admits_only_a_fresh_approved_transaction(
     finally:
         hardened.close()
 
+    # A new base and commit can still produce the identical document blob.
+    fresh_candidate, head, tree, _ = artifact(fresh_base, objects[oid][1])
+    fresh |= {
+        "head": head,
+        "tree": tree,
+        "artifact_sha256": a.digest(fresh_candidate),
+        "journal_sha256": digest,
+    }
+    second = standard.validate_job(fresh, now)
+    second_objects, second_order, second_inventory, _ = a.validate(
+        fresh_candidate, head, tree, fresh_base
+    )
+    assert second_order[0] == oid
+    journal = open_journal(str(path), digest)
+    second_wire = Wire(journal, second)
+    second_wire.fail = p.ROOT + "/git/blobs"
+    try:
+        with pytest.raises(p.PublicationFailure):
+            standard.publish(
+                second,
+                second_order,
+                second_inventory,
+                p.Client(second, second_objects, second_wire),
+                "JWT_FAKE",
+                journal,
+                lambda: None,
+            )
+    finally:
+        journal.close()
+    twice = path.read_bytes()
+    assert twice.startswith(reconciled) and len(twice.splitlines()) == 13
+    assert second_wire.tip is second_wire.pr_number is None and not second_wire.token
+    inputs[str(standard.ARTIFACT)] = fresh_candidate
+    failed_job = fresh | {"expires": now - 1}
+    inputs[str(standard.JOB)] = a.encoded(failed_job)
+    second_pins = pins | {
+        "job_sha256": a.digest(inputs[str(standard.JOB)]),
+        "journal_sha256": a.digest(twice),
+    }
+    for altered in (
+        b" " + twice,
+        twice.removesuffix(twice.splitlines(keepends=True)[-1]),
+        twice
+        + a.encoded(
+            {
+                "previous": a.digest(twice.splitlines()[-1]),
+                "record": {"job": second["id"], "phase": "UNKNOWN", "operation": "ref"},
+            }
+        )
+        + b"\n",
+        twice
+        + a.encoded(
+            {
+                "previous": a.digest(twice.splitlines()[-1]),
+                "record": {
+                    "job": second["id"],
+                    "phase": "UNKNOWN",
+                    "operation": "draft",
+                },
+            }
+        )
+        + b"\n",
+    ):
+        path.write_bytes(altered)
+        assert reconcile(second_pins | {"journal_sha256": a.digest(altered)})[0] == 1
+        assert path.read_bytes() == altered
+    path.write_bytes(twice)
+    for altered_job in (
+        failed_job | {"journal_sha256": a.digest(b"")},
+        failed_job | {"id": old["id"]},
+        failed_job | {"ref": failed_job["ref"] + "-wrong"},
+    ):
+        inputs[str(standard.JOB)] = a.encoded(altered_job)
+        assert (
+            reconcile(
+                second_pins | {"job_sha256": a.digest(inputs[str(standard.JOB)])}
+            )[0]
+            == 1
+        )
+        assert path.read_bytes() == twice
+    inputs[str(standard.JOB)] = a.encoded(failed_job)
+    assert reconcile(second_pins | {"expires": now})[0] == 1
+    assert path.read_bytes() == twice
+    status, disposition = reconcile(second_pins)
+    reconciled = path.read_bytes()
+    digest = a.digest(reconciled)
+    assert status == 0 and disposition["next_journal_sha256"] == digest
+    assert reconciled.startswith(twice) and len(reconciled.splitlines()) == 14
+    assert reconcile(second_pins | {"journal_sha256": digest})[0] == 1
+    assert path.read_bytes() == reconciled
+
     current = []
     transports = []
 
@@ -3031,10 +3126,11 @@ def test_standard_reconciled_abort_admits_only_a_fresh_approved_transaction(
         current[:] = [result]
         return result
 
-    def transport(ip):
+    def transport(ip, **kwargs):
         wire = Wire(
             None, standard.validate_job(a.decode(inputs[str(standard.JOB)]), now)
         )
+        wire.objects[oid] = ("blob", objects[oid][1])
         transports.append(wire)
         return wire
 
@@ -3053,7 +3149,9 @@ def test_standard_reconciled_abort_admits_only_a_fresh_approved_transaction(
     assert transports[-1].calls == [] and path.read_bytes() == reconciled
     assert str(standard.KEY) not in reads
 
-    inputs[str(standard.JOB)] = a.encoded(fresh | {"journal_sha256": digest})
+    inputs[str(standard.JOB)] = a.encoded(
+        fresh | {"id": "c" * 32, "journal_sha256": digest}
+    )
     inputs[str(standard.ARTIFACT)] = fresh_candidate
     assert standard.main(["--execute"]) == 0
     published = json.loads(capsys.readouterr().out)
@@ -3062,3 +3160,25 @@ def test_standard_reconciled_abort_admits_only_a_fresh_approved_transaction(
     history = path.read_bytes()
     assert history.startswith(reconciled)
     assert a.decode(history.splitlines()[-1])["record"]["phase"] == "COMPLETE"
+    assert ("POST", p.ROOT + "/git/blobs") not in transports[-1].calls
+    assert ("GET", proof["object_route"]) in transports[-1].calls
+    completed_digest = a.digest(history)
+    closed = open_journal(str(path), completed_digest)
+    next_job = fresh | {"id": "d" * 32, "journal_sha256": completed_digest}
+    try:
+        with pytest.raises(a.Blocked):
+            closed.admissible(next_job)
+        closed.admissible(
+            next_job | {"issue": 238, "ref": "refs/heads/feature/issue-238-synthetic"}
+        )
+    finally:
+        closed.close()
+    hardened = io.Journal(str(path), completed_digest)
+    try:
+        with pytest.raises(a.Blocked):
+            hardened.admissible(
+                next_job
+                | {"issue": 238, "ref": "refs/heads/feature/issue-238-synthetic"}
+            )
+    finally:
+        hardened.close()

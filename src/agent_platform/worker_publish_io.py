@@ -5,6 +5,7 @@ import fcntl
 import http.client
 import ipaddress
 import os
+import re
 import socket
 import ssl
 import stat
@@ -285,6 +286,7 @@ class Journal:
     def admissible(self, job, *, signer=False):
         """Pure replay/continuity check under the held flock; appends nothing."""
         records = [e["record"] for e in self.events]
+        need(not any(record.get("phase") == "ABORTED_RECONCILED" for record in records))
         # An unfinished attempt blocks the entire store across App/job rotation.
         if records:
             need(records[-1].get("phase") == "COMPLETE")
@@ -315,10 +317,27 @@ class FailureReason(StrEnum):
 
 
 class ExchangeFailure(Blocked):
-    def __init__(self, reason: FailureReason, *, status=None):
+    def __init__(self, reason: FailureReason, *, status=None, detail=None):
         super().__init__()
         self.reason = reason
         self.status = status
+        self.detail = detail
+
+
+def check_creation_location(path, location, value):
+    """Treat Location as inert metadata for exact Standard create resources."""
+    root = "/repos/TechTradeExpress/Agent-Platform"
+    need(type(value) is dict)
+    if path in {root + "/git/" + kind for kind in ("blobs", "trees", "commits")}:
+        identity = value.get("sha")
+        need(type(identity) is str and re.fullmatch(r"[a-f0-9]{40}", identity))
+    else:
+        # Installation tokens have no separately addressable created resource.
+        need(path == root + "/pulls")
+        number = value.get("number")
+        need(type(number) is int and 0 < number < 2**31)
+        identity = str(number)
+    need(location == "https://api.github.com" + path + "/" + identity)
 
 
 class HTTPS:
@@ -328,7 +347,9 @@ class HTTPS:
     The operation facade supplies the only allowed routes and payloads.
     """
 
-    def __init__(self, ipv4, certificate, *, before_request=None):
+    def __init__(
+        self, ipv4, certificate, *, before_request=None, standard_creation=False
+    ):
         ip = ipaddress.ip_address(ipv4)
         need(
             ip.version == 4
@@ -340,11 +361,17 @@ class HTTPS:
         )
         self.ip, self.certificate = str(ip), certificate
         self.before_request = before_request
+        self.standard_creation = standard_creation
 
     @classmethod
-    def homelab(cls, ipv4, *, before_request=None):
+    def homelab(cls, ipv4, *, before_request=None, standard_creation=False):
         """Keep the selected egress IP for this job; authenticate via system CA/SNI."""
-        wire = cls(ipv4, "0" * 64, before_request=before_request)
+        wire = cls(
+            ipv4,
+            "0" * 64,
+            before_request=before_request,
+            standard_creation=standard_creation,
+        )
         wire.certificate = None
         return wire
 
@@ -355,7 +382,7 @@ class HTTPS:
         def remaining():
             left = deadline - time.monotonic()
             if left <= 0:
-                raise ExchangeFailure(FailureReason.TIMEOUT)
+                raise ExchangeFailure(FailureReason.TIMEOUT, status=status)
             return left
 
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
@@ -367,6 +394,8 @@ class HTTPS:
         watchdog = None
         response = None
         reason = FailureReason.TRANSPORT
+        detail = None
+        status = None
         try:
             raw = socket.socket(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP)
             try:
@@ -421,13 +450,33 @@ class HTTPS:
             connection.sock.settimeout(remaining())
             connection.request(method, path, body=body, headers=headers)
             connection.sock.settimeout(remaining())
+            detail = "headers"
             response = connection.getresponse()
+            status = response.status
+            if self.standard_creation and status not in (200, 201, 204, 404):
+                raise ExchangeFailure(FailureReason.STATUS, status=status)
             reason = FailureReason.RESPONSE
+            detail = "headers"
             need(sum(len(k) + len(v) for k, v in response.getheaders()) <= 32768)
-            need(
-                response.getheader("Location") is None
-                and response.getheader("Link") is None
-            )
+            if self.standard_creation:
+                need(not response.headers.defects)
+            need(response.getheader("Link") is None)
+            locations = []
+            if self.standard_creation:
+                locations = response.headers.get_all("Location", [])
+            else:
+                need(response.getheader("Location") is None)
+            if locations:
+                detail = "location"
+                need(
+                    method == "POST"
+                    and status == 201
+                    and len(locations) == 1
+                    and 0 < len(locations[0]) <= 512
+                    and locations[0].isascii()
+                    and not any(c.isspace() for c in locations[0])
+                )
+            detail = "framing"
             length = response.getheader("Content-Length")
             encoding = response.getheader("Transfer-Encoding")
             if encoding is not None:
@@ -435,37 +484,60 @@ class HTTPS:
             if length is not None:
                 length = length.strip(" \t")
                 need(length.isascii() and length.isdecimal())
+                if self.standard_creation:
+                    need(len(length) <= 16)
                 length = int(length)
+                detail = "size"
                 need(length <= limit)
+            if self.standard_creation and status == 204:
+                detail = "framing"
+                need(encoding is None and length in (None, 0))
             chunks = bytearray()
             while True:
+                detail = "framing"
                 remaining()
                 part = response.read1(min(65536, limit + 1 - len(chunks)))
                 remaining()
                 if not part:
                     break
                 chunks.extend(part)
+                detail = "size"
                 need(len(chunks) <= limit)
             # HTTPResponse.read1() can return EOF on a short fixed-length body.
+            detail = "framing"
             need(length is None or len(chunks) == length)
-            if response.status not in (200, 201, 204, 404):
-                raise ExchangeFailure(FailureReason.STATUS, status=response.status)
+            if status not in (200, 201, 204, 404):
+                raise ExchangeFailure(FailureReason.STATUS, status=status)
+            detail = "body_json"
             try:
                 value = None if not chunks else decode(bytes(chunks))
             except ValueError:
-                raise ExchangeFailure(FailureReason.RESPONSE) from None
+                raise ExchangeFailure(
+                    reason,
+                    status=status,
+                    detail=detail if self.standard_creation else None,
+                ) from None
+            if locations:
+                detail = "location"
+                check_creation_location(path, locations[0], value)
             remaining()
             return response.status, value
         except ExchangeFailure:
             raise
         except TimeoutError:
-            raise ExchangeFailure(FailureReason.TIMEOUT) from None
+            raise ExchangeFailure(FailureReason.TIMEOUT, status=status) from None
         except OSError:
-            raise ExchangeFailure(FailureReason.TRANSPORT) from None
+            raise ExchangeFailure(FailureReason.TRANSPORT, status=status) from None
         except http.client.HTTPException:
-            raise ExchangeFailure(FailureReason.RESPONSE) from None
+            raise ExchangeFailure(
+                FailureReason.RESPONSE,
+                status=status,
+                detail=detail if self.standard_creation else None,
+            ) from None
         except Blocked:
-            raise ExchangeFailure(reason) from None
+            raise ExchangeFailure(
+                reason, status=status, detail=detail if self.standard_creation else None
+            ) from None
         except Exception:
             raise ExchangeFailure(FailureReason.UNCLASSIFIED) from None
         finally:

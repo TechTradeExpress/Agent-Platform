@@ -137,17 +137,27 @@ For a fresh, separately approved attempt, Standard checks an exact object
 before creating it. A 404 permits one POST with the existing journal guards.
 A matching object is reused after verification. A malformed response, wrong
 SHA, mismatched contents, or uncertain POST/readback stops the attempt.
+A Standard 201 for a Git object or pull request may carry a single Location
+header for that exact resource on the fixed GitHub API origin. The header is
+metadata only. Standard checks the POST result and reads objects back on their
+pinned routes, and rejects redirects, Link and Location on unrelated endpoints.
 Failures report the fixed stage and reason, with the operation, object kind,
-OID and HTTP status when available. A revocation failure is reported separately
+OID, HTTP status and fixed response check when available. Response checks
+distinguish headers, Location, framing, size, JSON and object schema. A revocation failure is reported separately
 when it follows another failure.
 
 ### Record the observed pre-ref disposition
 
 Keep the Standard writer stopped. Retain the exact old job, candidate and
 journal bytes under operator custody, and independently pin the job and journal
-SHA256 values. Confirm this was the first attempt on the empty journal and
-that the mint and revoke confirmations belong to that attempt. Reconcile any
-uncertainty about token state or concurrent writers before proceeding.
+SHA256 values. Confirm the last attempt has exactly six events in order. The
+claim is followed by mint UNKNOWN and CONFIRMED, one blob object UNKNOWN,
+and revoke UNKNOWN and CONFIRMED. The failed job must pin the exact bytes
+before its claim. That prefix may be empty or contain fully closed Standard
+transactions. For the second abort after a seven-event reconciliation,
+review the complete thirteen-event journal, including the final revoke
+confirmation. Stop for uncertainty about token state, prior transactions,
+concurrent writers or any ref or Draft effect.
 
 Use trusted read-only GitHub observations for the exact repository and pinned
 feature ref. Capture the ref GET with status 404 and the all-state PR query
@@ -164,7 +174,10 @@ With the writer still stopped, keep the exact failed inputs at the Standard
 `/etc/ap-standard-publisher/pre-ref-observation.json`. Use the same root
 ownership and publisher read-only access required for the Standard job.
 Record the three independently verified SHA256 pins for the failed job,
-six-event journal and contemporaneous observation. In the trusted administrator
+complete current journal and contemporaneous observation. The failed job
+already pins the candidate SHA256. Its execution approval may have expired,
+and reconciliation requires a separately approved receipt expiring within
+five minutes. In the trusted administrator
 session, create the short-lived approval with those pins:
 
 ```sh
@@ -179,7 +192,7 @@ standard --reconcile-pre-ref
 
 Use the reviewed Standard entry point and the `standard` shell function from
 the worker01 procedure above. Reconciliation checks the retained job,
-candidate, locked journal and observation offline. It appends one
+candidate, locked journal, exact prior prefix and observation offline. It appends one
 `ABORTED_RECONCILED` event after the original UNKNOWN operation and confirmed
 revocation, then reports `next_journal_sha256`. Keep the stdout, original
 digest, proof and approval with the operator evidence. Check the returned
@@ -191,4 +204,20 @@ For a new attempt on Issue #232, prepare and independently review a new
 candidate on current `main`. Repeat the worker01 approval procedure with a
 fresh job ID, expiry and the verified `next_journal_sha256`. Recheck remote
 state, repository protection and App scope at that time. The reconciled job
-ID is permanently spent. A new uncertain job blocks the journal again.
+ID is permanently spent. A fresh job may reuse the independently absent
+ref and an exact verified blob. A completed transaction still reserves its
+issue and ref. A new uncertain job blocks the journal again, and the same
+procedure applies only if that final attempt meets the exact pre-ref criteria.
+The hardened journal does not admit Standard abort history.
+
+Run the transport and Standard recovery fixtures offline from the checkout.
+
+```sh
+uv run --offline --locked pytest -q tests/test_worker_publish_https.py \
+  tests/test_worker_publisher.py tests/test_worker_publish_pre_spend.py \
+  tests/test_worker_publish_reconciliation.py tests/test_worker_publish_recovery_paths.py
+```
+
+The HTTP fixture parses a synthetic 201 carrying a Location header. It
+reproduces a defect in the earlier transport. The original R3 POST headers
+were unavailable, so the historical cause remains unconfirmed.

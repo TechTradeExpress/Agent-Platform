@@ -33,6 +33,7 @@ def wire(monkeypatch):
 
     class Channel:
         def connect(self, address):
+            state.detached = False
             assert address == state.peer
 
         def getpeername(self):
@@ -47,11 +48,15 @@ def wire(monkeypatch):
             return Watchdog()
 
         def sendall(self, request):
-            state.requests += 1
+            if request.startswith((b"GET ", b"POST ", b"DELETE ")):
+                state.requests += 1
+                state.routes.append(request.split(b" ", 2)[:2])
 
         def makefile(self, mode):
             assert mode == "rb"
-            return Peer(state.response)
+            return Peer(
+                next(state.responses) if hasattr(state, "responses") else state.response
+            )
 
         def close(self):
             state.detached = True
@@ -84,6 +89,7 @@ def wire(monkeypatch):
             transport.socket.SOCK_STREAM,
             transport.socket.IPPROTO_TCP,
         )
+        state.detached = False
         return Channel()
 
     state = SimpleNamespace(
@@ -95,6 +101,7 @@ def wire(monkeypatch):
         detached=False,
         reads=0,
         requests=0,
+        routes=[],
         timer_cancelled=False,
         watchdog_closed=False,
         ca_loaded=False,
@@ -198,3 +205,190 @@ def test_request_guard_runs_after_tls_and_before_sending(wire):
     with pytest.raises(transport.Blocked):
         client.exchange("POST", "/test", {"test": True}, None)
     assert not wire.requests
+
+
+def test_standard_blob_creation_location_and_readback(wire):
+    import base64
+    import time
+
+    from agent_platform import worker_publish_artifact as art
+    from agent_platform import worker_publisher as pub
+
+    blob = b"synthetic Standard publisher fixture"
+    oid = art.oid("blob", blob)
+    route = pub.ROOT + "/git/blobs/" + oid
+    created = art.encoded({"sha": oid})
+    readback = art.encoded(
+        {"sha": oid, "encoding": "base64", "content": base64.b64encode(blob).decode()}
+    )
+    wire.responses = iter(
+        [
+            b"HTTP/1.1 201 Created\r\nLocation: https://api.github.com"
+            + route.encode()
+            + b"\r\nConnection: close\r\n\r\n"
+            + created,
+            b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n" + readback,
+        ]
+    )
+    job = {
+        "issue": 238,
+        "ref": "refs/heads/feature/issue-238-fixture",
+        "installation_id": 1,
+        "bot_login": "fixture[bot]",
+        "pr": None,
+        "expires": int(time.time()) + 60,
+    }
+    client = pub.Client(
+        job,
+        {oid: ("blob", blob)},
+        transport.HTTPS.homelab(wire.peer[0], standard_creation=True),
+    )
+    assert client.upload(oid) == bytes.fromhex(oid)
+    assert wire.routes == [
+        [b"POST", route.rsplit("/", 1)[0].encode()],
+        [b"GET", route.encode()],
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply,reason,detail,status",
+    [
+        (
+            b"201 Created\r\nLocation: https://api.github.com@invalid.test/resource\r\n\r\n{}",
+            "invalid_response",
+            "location",
+            201,
+        ),
+        (
+            b"201 Created\r\nLocation: x\r\nLocation: y\r\n\r\n{}",
+            "invalid_response",
+            "location",
+            201,
+        ),
+        (
+            b"201 Created\r\nLocation: x\r\n y\r\n\r\n{}",
+            "invalid_response",
+            "location",
+            201,
+        ),
+        (
+            b"201 Created\r\nLink: <https://api.github.com>\r\n\r\n{}",
+            "invalid_response",
+            "headers",
+            201,
+        ),
+        (
+            b"302 Found\r\nLocation: https://api.github.com\r\n\r\n{}",
+            "unexpected_status",
+            None,
+            302,
+        ),
+        (b"201 Created\r\n\r\n{", "invalid_response", "body_json", 201),
+        (
+            b"201 Created\r\nContent-Length: 3\r\n\r\n{}",
+            "invalid_response",
+            "framing",
+            201,
+        ),
+        (
+            b"201 Created\r\nContent-Length: 1025\r\n\r\n{}",
+            "invalid_response",
+            "size",
+            201,
+        ),
+        (
+            b"201 Created\r\nContent-Length: 2\r\nContent-Length: 2\r\n\r\n{}",
+            "invalid_response",
+            "framing",
+            201,
+        ),
+        (
+            (
+                b"201 Created\r\nContent-Length: 2\r\n"
+                b"Transfer-Encoding: chunked\r\n\r\n"
+                b"2\r\n{}\r\n0\r\n\r\n"
+            ),
+            "invalid_response",
+            "framing",
+            201,
+        ),
+        (
+            b"201 Created\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n",
+            "invalid_response",
+            "framing",
+            201,
+        ),
+    ],
+)
+def test_standard_wire_rejects_bad_creation_response(
+    wire, reply, reason, detail, status
+):
+    from agent_platform import worker_publisher as pub
+
+    wire.response = b"HTTP/1.1 " + reply
+    client = transport.HTTPS.homelab(wire.peer[0], standard_creation=True)
+    with pytest.raises(transport.ExchangeFailure) as exc:
+        client.exchange("POST", pub.ROOT + "/git/blobs", {}, None, limit=1024)
+    assert (exc.value.reason, exc.value.detail, exc.value.status) == (
+        reason,
+        detail,
+        status,
+    )
+    assert wire.requests == 1
+
+
+@pytest.mark.parametrize(
+    "method,path,identity,allowed",
+    [
+        ("POST", "/git/blobs", "a" * 40, True),
+        ("POST", "/git/trees", "a" * 40, True),
+        ("POST", "/git/commits", "a" * 40, True),
+        ("POST", "/pulls", "42", True),
+        ("POST", "/git/blobs", "b" * 40, False),
+        ("POST", "/git/blobs", "a" * 40 + "?extra=1", False),
+        ("POST", "/app/installations/1/access_tokens", "42", False),
+        ("DELETE", "/installation/token", "42", False),
+        ("GET", "/git/blobs", "a" * 40, False),
+    ],
+)
+def test_location_is_exact_standard_creation_metadata(
+    wire, method, path, identity, allowed
+):
+    from agent_platform import worker_publisher as pub
+
+    if path.startswith(("/git/", "/pulls")):
+        path = pub.ROOT + path
+    wire.response = (
+        b"HTTP/1.1 201 Created\r\nLocation: https://api.github.com"
+        + (path + "/" + identity).encode()
+        + b'\r\n\r\n{"sha":"'
+        + b"a" * 40
+        + b'","number":42}'
+    )
+    client = transport.HTTPS.homelab(wire.peer[0], standard_creation=True)
+    if allowed:
+        assert client.exchange(method, path, None, None)[0] == 201
+    else:
+        with pytest.raises(transport.ExchangeFailure) as exc:
+            client.exchange(method, path, None, None)
+        assert exc.value.detail == "location"
+    assert wire.requests == 1
+    hardened = transport.HTTPS.homelab(wire.peer[0])
+    with pytest.raises(transport.ExchangeFailure):
+        hardened.exchange(method, path, None, None)
+    assert wire.requests == 2
+
+
+def test_standard_revoke_bad_framing_keeps_token_and_does_not_retry(wire):
+    from agent_platform import worker_publisher as pub
+
+    client = pub.Client(
+        {}, {}, transport.HTTPS.homelab(wire.peer[0], standard_creation=True)
+    )
+    client.token = "FIXTURE_TOKEN"
+    wire.response = b"HTTP/1.1 204 No Content\r\nContent-Length: 1\r\n\r\nX"
+    with pytest.raises(pub.PublicationFailure) as exc:
+        client.revoke()
+    assert exc.value.stage == pub.FailureStage.REVOKE
+    assert (exc.value.status, exc.value.detail) == (204, "framing")
+    assert client.token == "FIXTURE_TOKEN" and wire.requests == 1
