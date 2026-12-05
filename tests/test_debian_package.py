@@ -399,6 +399,7 @@ def test_worker_rejects_unimplemented_or_invalid_commands(args):
     "name",
     [
         "control_plane_local_runner",
+        "control_plane_artifact_handoff",
         "harness_admission",
         "claude_adapter",
         "instruction_sources",
@@ -424,6 +425,7 @@ def test_source_only_contracts_in_closed_role_manifests(name):
     "name",
     [
         "control_plane_local_runner",
+        "control_plane_artifact_handoff",
         "harness_admission",
         "claude_adapter",
         "instruction_sources",
@@ -449,6 +451,7 @@ def test_role_import_cannot_pull_source_only_contract(tmp_path, role, module, na
     "name",
     [
         "control_plane_local_runner",
+        "control_plane_artifact_handoff",
         "harness_admission",
         "claude_adapter",
         "instruction_sources",
@@ -499,6 +502,7 @@ def test_source_only_contract_excluded_from_every_role_phase_archive(
     "name",
     [
         "control_plane_local_runner",
+        "control_plane_artifact_handoff",
         "harness_admission",
         "claude_adapter",
         "instruction_sources",
