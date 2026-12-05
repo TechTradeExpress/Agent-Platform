@@ -348,6 +348,8 @@ class FailureStage(StrEnum):
     POST = "object_post"
     POST_RESPONSE = "object_post_response"
     READBACK = "object_readback"
+    MINT = "token_mint"
+    DRAFT = "draft_create"
     REVOKE = "token_revoke"
 
 

@@ -2640,6 +2640,10 @@ def test_standard_refuses_wrong_approval_before_key(
         ("wrong_pr_author", "UNKNOWN_NEEDS_HUMAN"),
         ("wrong_pr_app", "UNKNOWN_NEEDS_HUMAN"),
         ("lost_draft", "UNKNOWN_NEEDS_HUMAN"),
+        ("mint_response", "UNKNOWN_NEEDS_HUMAN"),
+        ("mint_scope_and_cleanup_response", "UNKNOWN_NEEDS_HUMAN"),
+        ("draft_response", "UNKNOWN_NEEDS_HUMAN"),
+        ("draft_and_cleanup_response", "UNKNOWN_NEEDS_HUMAN"),
         ("existing", "PUBLISHED"),
         ("probe_null", "UNKNOWN_NEEDS_HUMAN"),
         ("probe_mismatch", "UNKNOWN_NEEDS_HUMAN"),
@@ -2755,11 +2759,79 @@ def test_standard_execute_uses_fixed_app_draft_transaction(
 
         wire.exchange = fault
 
+    mint_route = f"/app/installations/{job['installation_id']}/access_tokens"
+    scope_route = "/installation/repositories?per_page=2"
+    draft_route = p.ROOT + "/pulls"
+    diagnostics = {
+        "mint_response": (mint_route, "token_mint", "mint", "body_json"),
+        "mint_scope_and_cleanup_response": (
+            scope_route,
+            "token_mint",
+            "mint",
+            "headers",
+        ),
+        "draft_response": (draft_route, "draft_create", "draft", "location"),
+        "draft_and_cleanup_response": (draft_route, "draft_create", "draft", "framing"),
+    }
+    cleanup_fails = scenario in {
+        "mint_scope_and_cleanup_response",
+        "draft_and_cleanup_response",
+    }
+    if scenario in diagnostics:
+        failed_route, stage, operation, check = diagnostics[scenario]
+        original = wire.exchange
+
+        def fail_response(method, path, *args):
+            status, value = original(method, path, *args)
+            if path == failed_route:
+                raise io.ExchangeFailure(
+                    io.FailureReason.RESPONSE, status=status, detail=check
+                )
+            if cleanup_fails and path == "/installation/token":
+                raise io.ExchangeFailure(
+                    io.FailureReason.RESPONSE, status=204, detail="framing"
+                )
+            return status, value
+
+        wire.exchange = fail_response
+
     assert standard.main(["--execute"]) == (0 if expected == "PUBLISHED" else 1)
     output = capsys.readouterr().out
     result = json.loads(output)
     assert result["status"] == expected
     assert "FAKE" not in output
+    if scenario in diagnostics:
+        assert result["failure"] == {
+            "stage": stage,
+            "reason": "invalid_response",
+            "operation": operation,
+            "http_status": 200 if failed_route == scope_route else 201,
+            "response_check": check,
+        }
+        if cleanup_fails:
+            assert result["cleanup_failure"] == {
+                "stage": "token_revoke",
+                "reason": "invalid_response",
+                "operation": "revoke",
+                "http_status": 204,
+                "response_check": "framing",
+            }
+        else:
+            assert "cleanup_failure" not in result
+        assert wire.calls.count(("POST", mint_route)) == 1
+        assert wire.calls.count(("GET", scope_route)) == (failed_route != mint_route)
+        assert wire.calls.count(("POST", draft_route)) == (operation == "draft")
+        assert wire.calls.count(("DELETE", "/installation/token")) == (
+            failed_route != mint_route
+        )
+        assert (
+            a.decode(path.read_bytes().splitlines()[-1])["record"]["phase"]
+            != "COMPLETE"
+        )
+        before, calls = path.read_bytes(), list(wire.calls)
+        assert standard.main(["--execute"]) == 1
+        assert path.read_bytes() == before and wire.calls == calls
+        return
     failures = {
         "probe_null": ("object_probe", "invalid_response", 0),
         "probe_mismatch": ("object_probe", "object_content_mismatch", 0),

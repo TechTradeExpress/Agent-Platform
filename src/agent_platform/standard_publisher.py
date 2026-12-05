@@ -304,6 +304,10 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
         journal.append(effect_record(job_id, "CONFIRMED", operation, payload))
         return result
 
+    def mint():
+        with pub.diagnose(pub.FailureStage.MINT):
+            return client.mint()
+
     client.jwt = jwt
     failure = None
     try:
@@ -312,7 +316,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
         client.observe(None)
         client.workflows(inventory)
         journal.claim(job)
-        effect("mint", pub.REPO_ID, client.mint)
+        effect("mint", pub.REPO_ID, mint)
         for oid in order:
             if oid in client.known_objects:
                 continue
@@ -335,7 +339,8 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
 
         def create_draft():
             client.observe(job["head"])
-            number = client.draft()
+            with pub.diagnose(pub.FailureStage.DRAFT):
+                number = client.draft()
             client.job = dict(job, pr=number)
             client.observe(job["head"])
             return number
@@ -460,10 +465,22 @@ def diagnostic(exc):
     result = exc.diagnostic()
     if type(exc.status) is int and 100 <= exc.status <= 599:
         result["http_status"] = exc.status
-    if exc.detail is not None:
+    if exc.detail in (
+        "headers",
+        "location",
+        "framing",
+        "size",
+        "body_json",
+        "response_schema",
+    ):
         result["response_check"] = exc.detail
-    if exc.stage == pub.FailureStage.REVOKE:
-        result["operation"] = "revoke"
+    operations = {
+        pub.FailureStage.MINT: "mint",
+        pub.FailureStage.DRAFT: "draft",
+        pub.FailureStage.REVOKE: "revoke",
+    }
+    if exc.stage in operations:
+        result["operation"] = operations[exc.stage]
     elif getattr(exc, "object_kind", None) in ("blob", "tree", "commit") and art.sha(
         getattr(exc, "object_oid", None)
     ):
