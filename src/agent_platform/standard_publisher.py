@@ -1,6 +1,7 @@
 """Operator-run worker01 Draft publication using the existing AP-WP/1 transaction."""
 
 import argparse
+import base64
 import hashlib
 import os
 import pwd
@@ -26,7 +27,58 @@ RECONCILIATION = ROOT / "pre-ref-approval.json"
 OBSERVATION = ROOT / "pre-ref-observation.json"
 ABORTED = "ABORTED_RECONCILED"
 PRE_REF_DISPOSITION = "PRE_REF_BLOB_PRESENT_REVOKED"
+TREE_DISPOSITION = "PRE_REF_TREE_UNVERIFIED_REVOKED"
+TREE_PRESENT_DISPOSITION = "PRE_REF_TREE_PRESENT_REVOKED"
+TREE_DISPOSITIONS = (TREE_DISPOSITION, TREE_PRESENT_DISPOSITION)
+TREE_RECOVERY_VERSION = 1
+FAILURE_EVIDENCE = ROOT / "pre-ref-failure.json"
+HISTORICAL_BASIS = "reviewed_post_validation_original_response_unavailable"
+DEFERRED_TREE = "DEFERRED_TREE"
+GRAPH_VERIFIED = "GRAPH_VERIFIED"
+GRAPH_CONTRACT_VERSION = 1
+CLAIM_FIELDS = {"phase", "job", "ref", "issue", "head"}
 RECONCILIATION_PINS = {"job_sha256", "journal_sha256", "observation_sha256"}
+TREE_APPROVAL_FIELDS = RECONCILIATION_PINS | {
+    "version",
+    "disposition",
+    "candidate_sha256",
+    "failure_sha256",
+    "job",
+    "ref",
+    "oid",
+    "expires",
+    "historical_basis",
+}
+TREE_R4 = {
+    "job": "1fb766159557b3ff4ea35fa5a9153496",
+    "job_sha256": "f0836d074568db454d4d0803d51fcd15f3d4af545cbc7e51844944f316ec3c3e",
+    "candidate_sha256": (
+        "21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a1be8a83281f0ac22"
+    ),
+    "journal_sha256": (
+        "52c1deacf0c34e8c988e5b2de8725ea80aa74b393ca5148b47fcfdbc64cd064a"
+    ),
+    "prefix_sha256": "ca23598a04a983f8fa841aebb21f94805e6da5eddd9d4d7c642ed2241ccd2c3d",
+    "ref": "refs/heads/feature/issue-232-standard-publisher-pilot-r3",
+    "oid": "729ebd084c1ec892f9a568038de12b6a9c4dda52",
+    "repo_node": "R_kgDOVZjJPA",
+    "owner_id": 276109898,
+    "issue": 232,
+    "issue_id": 6812182996,
+    "base": "7eaed6542b72c9268d92e4e701cc871077f6404c",
+    "base_tree": "a8f5e761d2ce22a9e53e1d9e0dcc8deae235b500",
+    "head": "8829ac073a3f0c5ec266a1c15d0979de3e110a02",
+    "tree": "5182467000bcf11433278da32de5a5dc6a967bef",
+    "present_tree_entries": 127,
+    "present_tree_bytes": 6775,
+    "present_tree_sha256": (
+        "c7ed0b1507efcb1bffb272109f5672a7709b6004c17e42d903a103dfb017105e"
+    ),
+    "present_failure_sha256": (
+        "419b863a43eaab66da4fd2c8ca4b5b6f46d05329808ad2a7ade90c0a3258ea25"
+    ),
+    "control_blob": "3257b5de2dda0a0acba835f462d77b3caa628705",
+}
 JOURNAL = "/var/lib/ap-standard-publisher/journal"
 CONTRACT = "standard-worker01"
 FIELDS = {
@@ -121,7 +173,24 @@ class StandardJournal(Journal):
         art.need(job["id"] not in seen)
         art.need(job["ref"] not in refs and job["issue"] not in issues)
 
-    def reconcile(self, job, candidate, observation, pins, authorize):
+    def claim(self, job, *, signer=False):
+        self.admissible(job, signer=signer)
+        self.append(graph_claim(job))
+
+    def reconcile(
+        self,
+        job,
+        candidate,
+        observation,
+        pins,
+        authorize,
+        *,
+        failure=None,
+        approval=None,
+    ):
+        art.need(
+            (approval is not None) == (pins.get("disposition") in TREE_DISPOSITIONS)
+        )
         snapshot = os.pread(self.fd, self.size + 1, 0)
         art.need(art.digest(observation) == pins["observation_sha256"])
         result = reconcile_pre_ref(
@@ -131,17 +200,32 @@ class StandardJournal(Journal):
             observation,
             job_sha=pins["job_sha256"],
             journal_sha=pins["journal_sha256"],
+            failure=failure,
+            approval=approval,
         )
+        record = {"phase": ABORTED, **result}
+        expected = (
+            snapshot + art.encoded({"previous": self.head, "record": record}) + b"\n"
+        )
+        tree_recovery = result["disposition"] in TREE_DISPOSITIONS
+        if tree_recovery:
+            verify_abandoned_history(expected, record)
         authorize()
+        if tree_recovery:
+            now = int(time.time())
+            art.need(reconciliation_pins(approval, now) == pins)
+            check_observation_window(art.decode(observation), pins, now)
         art.need(os.pread(self.fd, self.size + 1, 0) == snapshot)
         art.need(len(self.events) < EVENT_LIMIT)
-        self.append({"phase": ABORTED, **result})
-        expected = snapshot + art.encoded(self.events[-1]) + b"\n"
-        art.need(os.pread(self.fd, self.size + 1, 0) == expected)
+        self.append(record)
+        actual = os.pread(self.fd, self.size + 1, 0)
+        art.need(actual == expected)
+        if tree_recovery:
+            verify_abandoned_history(actual, record)
         return {
             "status": ABORTED,
             **result,
-            "next_journal_sha256": art.digest(expected),
+            "next_journal_sha256": art.digest(actual),
         }
 
 
@@ -206,8 +290,14 @@ def journal_events(raw):
 
 def validate_claim(claim):
     issue, ref = claim.get("issue"), claim.get("ref")
+    versioned = "graph_version" in claim
+    fields = (
+        CLAIM_FIELDS | {"graph_version", "tree", "candidate_sha256"}
+        if versioned
+        else CLAIM_FIELDS
+    )
     art.need(
-        set(claim) == {"phase", "job", "ref", "issue", "head"}
+        set(claim) == fields
         and claim["phase"] == "CLAIM"
         and re.fullmatch(r"[a-f0-9]{32}", claim["job"])
         and type(issue) is int
@@ -220,12 +310,75 @@ def validate_claim(claim):
         and art.sha(claim["head"])
     )
 
+    if versioned:
+        art.need(
+            type(claim["graph_version"]) is int
+            and claim["graph_version"] == GRAPH_CONTRACT_VERSION
+            and art.sha(claim["tree"])
+            and is_digest(claim["candidate_sha256"])
+        )
+        return {key: claim[key] for key in ("head", "tree", "candidate_sha256")}
+    return None
 
-def validate_complete(records):
+
+def historical_claim(job):
+    return {
+        "phase": "CLAIM",
+        "job": job["id"],
+        "ref": job["ref"],
+        "issue": job["issue"],
+        "head": job["head"],
+    }
+
+
+def graph_claim(job):
+    return {
+        **historical_claim(job),
+        **graph_binding(job),
+        "graph_version": GRAPH_CONTRACT_VERSION,
+    }
+
+
+def graph_binding(job):
+    return {
+        "head": job["head"],
+        "tree": job["tree"],
+        "candidate_sha256": job["artifact_sha256"],
+    }
+
+
+def deferred_record(job_id, binding, oid, ordinal):
+    return {
+        "phase": DEFERRED_TREE,
+        "job": job_id,
+        **binding,
+        "oid": oid,
+        "ordinal": ordinal,
+        "post_status": 201,
+        "readback_status": 404,
+    }
+
+
+def graph_record(job_id, binding, deferred, inventory_digest):
+    return {
+        "phase": GRAPH_VERIFIED,
+        "job": job_id,
+        **binding,
+        "deferred_sha256": art.digest(art.encoded(deferred)),
+        "inventory_sha256": inventory_digest,
+    }
+
+
+def validate_complete(records, binding):
     claim, terminal = records[0], records[-1]
     job_id, pr = claim["job"], terminal.get("pr")
     art.need(type(pr) is int and pr > 0)
-    art.need(terminal == dict(claim, phase="COMPLETE", pr=pr))
+    expected_terminal = {key: claim[key] for key in CLAIM_FIELDS}
+    expected_terminal.update(phase="COMPLETE", pr=pr)
+    if binding is not None:
+        art.need(is_digest(terminal.get("graph_sha256")))
+        expected_terminal["graph_sha256"] = terminal["graph_sha256"]
+    art.need(terminal == expected_terminal)
     tail = [
         effect_record(job_id, "UNKNOWN", "ref", art.encoded(claim["ref"])),
         effect_record(job_id, "CONFIRMED", "ref", bytes.fromhex(claim["head"])),
@@ -237,20 +390,74 @@ def validate_complete(records):
     art.need(len(records) >= 10 and records[1:3] == mint_records(job_id))
     art.need(records[-len(tail) :] == tail)
     objects = records[3 : -len(tail)]
+    barrier = (
+        objects.pop()
+        if objects and objects[-1].get("phase") == GRAPH_VERIFIED
+        else None
+    )
+    deferred = []
+    art.need((barrier is not None) == (binding is not None))
+    if barrier is not None:
+        art.need(
+            is_digest(barrier.get("inventory_sha256"))
+            and terminal["graph_sha256"] == art.digest(art.encoded(barrier))
+        )
     art.need(len(objects) % 2 == 0 and len(objects) // 2 <= art.MAX_OBJECTS)
     unknown, confirmed = set(), set()
-    for before, after in zip(objects[::2], objects[1::2], strict=True):
-        for record, phase, seen in (
-            (before, "UNKNOWN", unknown),
-            (after, "CONFIRMED", confirmed),
-        ):
-            digest = record.get("digest")
-            art.need(is_digest(digest) and digest not in seen)
-            art.need(
-                record
-                == dict(job=job_id, phase=phase, operation="object", digest=digest)
+    head_intent = art.digest(art.encoded(claim["head"]))
+    for ordinal, (before, after) in enumerate(
+        zip(objects[::2], objects[1::2], strict=True)
+    ):
+        before_digest = before.get("digest")
+        art.need(
+            is_digest(before_digest)
+            and before_digest not in unknown
+            and before
+            == dict(
+                job=job_id, phase="UNKNOWN", operation="object", digest=before_digest
             )
-            seen.add(digest)
+        )
+        unknown.add(before_digest)
+        if after.get("phase") == DEFERRED_TREE:
+            oid = after.get("oid")
+            art.need(
+                binding is not None
+                and art.sha(oid)
+                and oid != claim["head"]
+                and before
+                == effect_record(job_id, "UNKNOWN", "object", art.encoded(oid))
+                and after == deferred_record(job_id, binding, oid, ordinal)
+                and type(after["ordinal"]) is int
+                and type(after["post_status"]) is int
+                and type(after["readback_status"]) is int
+            )
+            after_digest = art.digest(bytes.fromhex(oid))
+            deferred.append(oid)
+        else:
+            after_digest = after.get("digest")
+            art.need(
+                is_digest(after_digest)
+                and after
+                == dict(
+                    job=job_id,
+                    phase="CONFIRMED",
+                    operation="object",
+                    digest=after_digest,
+                )
+            )
+        art.need(after_digest not in confirmed)
+        if barrier is not None and before_digest == head_intent:
+            art.need(
+                ordinal == len(objects) // 2 - 1
+                and after.get("phase") == "CONFIRMED"
+                and after_digest == art.digest(bytes.fromhex(claim["head"]))
+            )
+        confirmed.add(after_digest)
+    if barrier is not None:
+        art.need(
+            barrier
+            == graph_record(job_id, binding, deferred, barrier["inventory_sha256"])
+        )
 
 
 def terminal_history(raw, *, pending=None):
@@ -261,11 +468,16 @@ def terminal_history(raw, *, pending=None):
         attempt = list(group)
         records = [record for record, _ in attempt]
         claim, terminal = records[0], records[-1]
-        validate_claim(claim)
+        binding = validate_claim(claim)
         art.need(job_id not in seen)
         seen.add(job_id)
         art.need(claim["ref"] not in refs and claim["issue"] not in issues)
-        if terminal.get("phase") == ABORTED:
+        if (
+            terminal.get("phase") == ABORTED
+            and terminal.get("disposition") in TREE_DISPOSITIONS
+        ):
+            verify_tree_terminal(attempt, claim, binding)
+        elif terminal.get("phase") == ABORTED:
             art.need(
                 set(terminal)
                 == RECONCILIATION_PINS
@@ -276,21 +488,200 @@ def terminal_history(raw, *, pending=None):
                     for key in RECONCILIATION_PINS | {"candidate_sha256"}
                 )
                 and terminal["ref"] == claim["ref"]
+                and (
+                    binding is None
+                    or terminal["candidate_sha256"] == binding["candidate_sha256"]
+                )
                 and art.sha(terminal["oid"])
                 and terminal["journal_sha256"] == attempt[-1][1]
                 and records[:-1] == pre_ref_records(claim, terminal["oid"])
             )
         elif terminal.get("phase") == "COMPLETE":
-            validate_complete(records)
+            validate_complete(records, binding)
             refs.add(claim["ref"])
             issues.add(claim["issue"])
         else:
-            art.need(pending is not None and records == pending[0])
+            art.need(pending is not None and records in pending[0])
             art.need(attempt[0][1] == pending[1])
             art.need(next(groups, None) is None)
             return seen, refs, issues
     art.need(pending is None)
     return seen, refs, issues
+
+
+def tree_pin_fields():
+    return {
+        key: TREE_R4[key]
+        for key in (
+            "job",
+            "job_sha256",
+            "candidate_sha256",
+            "journal_sha256",
+            "ref",
+            "oid",
+        )
+    }
+
+
+def verify_tree_terminal(attempt, claim, binding):
+    terminal, previous_digest = attempt[-1]
+    fields = (TREE_APPROVAL_FIELDS - {"expires"}) | {
+        "phase",
+        "approval_sha256",
+        "prefix_sha256",
+        "head",
+        "tree",
+    }
+    if terminal["disposition"] == TREE_PRESENT_DISPOSITION:
+        fields.add("target_tree_sha256")
+        art.need(
+            terminal.get("target_tree_sha256") == TREE_R4["present_tree_sha256"]
+            and terminal.get("failure_sha256") == TREE_R4["present_failure_sha256"]
+        )
+    art.need(
+        binding is None
+        and set(terminal) == fields
+        and type(terminal["version"]) is int
+        and terminal["version"] == TREE_RECOVERY_VERSION
+        and terminal["historical_basis"] == HISTORICAL_BASIS
+        and all(terminal[key] == value for key, value in tree_pin_fields().items())
+        and all(
+            terminal[key] == TREE_R4[key] for key in ("prefix_sha256", "head", "tree")
+        )
+        and all(
+            is_digest(terminal[key])
+            for key in ("approval_sha256", "failure_sha256", "observation_sha256")
+        )
+        and terminal["head"] == claim["head"]
+        and claim["issue"] == TREE_R4["issue"]
+        and claim["ref"] == terminal["ref"]
+        and attempt[0][1] == TREE_R4["prefix_sha256"]
+        and previous_digest == terminal["journal_sha256"]
+        and [record for record, _ in attempt[:-1]]
+        == pre_ref_records(claim, terminal["oid"])
+    )
+
+
+def verify_abandoned_history(raw, record):
+    seen, refs, issues = terminal_history(raw)
+    art.need(
+        record["job"] in seen
+        and record["ref"] not in refs
+        and TREE_R4["issue"] not in issues
+    )
+
+
+def graph_inventory(objects, root):
+    entries, trees = {}, {}
+
+    def walk(oid, parent, depth):
+        art.need(depth <= 32 and len(trees) < art.MAX_OBJECTS)
+        kind, payload = objects[oid]
+        art.need(kind == "tree")
+        trees[parent] = oid
+        for entry in art.tree(payload):
+            path = parent + "/" + entry["path"] if parent else entry["path"]
+            art.need(len(path) <= 1024 and len(entries) < art.MAX_OBJECTS)
+            target = entry["sha"]
+            art.need(objects[target][0] == entry["type"] and path not in entries)
+            entries[path] = {**entry, "path": path}
+            if entry["type"] == "tree":
+                walk(target, path, depth + 1)
+
+    walk(root, "", 0)
+    return entries, trees
+
+
+def verify_graph(value, head, objects, expected, trees):
+    pub.check_object_sha(value, head, status=200)
+    entries = value.get("tree")
+    art.need(
+        value.get("truncated") is False
+        and type(entries) is list
+        and len(entries) == len(expected)
+    )
+    children, seen = {}, set()
+    for entry in entries:
+        art.need(type(entry) is dict and type(entry.get("path")) is str)
+        path = entry["path"]
+        art.need(path not in seen and path in expected)
+        seen.add(path)
+        fields = {key: entry.get(key) for key in ("path", "mode", "type", "sha")}
+        art.need(fields == expected[path])
+        parent, _, name = path.rpartition("/")
+        art.need(parent in trees)
+        children.setdefault(parent, []).append((name, fields["mode"], fields["sha"]))
+
+    reconstructed = {}
+    # Parents were visited before children when constructing the inventory.
+    for path, oid in reversed(trees.items()):
+        entries = children.get(path, ())
+        canonical = b"".join(
+            mode.lstrip("0").encode()
+            + b" "
+            + name.encode()
+            + b"\0"
+            + bytes.fromhex(
+                reconstructed[path + "/" + name if path else name]
+                if mode == "040000"
+                else target
+            )
+            for name, mode, target in sorted(
+                entries,
+                key=lambda entry: entry[0] + ("/" if entry[1] == "040000" else ""),
+            )
+        )
+        actual = art.oid("tree", canonical)
+        art.need(actual == oid and objects[oid] == ("tree", canonical))
+        reconstructed[path] = actual
+    return art.digest(art.encoded([expected[path] for path in sorted(expected)]))
+
+
+class StandardClient(pub.Client):
+    """The Standard transaction adds one candidate-pinned recursive GET."""
+
+    def _graph_route(self):
+        return pub.ROOT + "/git/trees/" + self.job["head"] + "?recursive=1"
+
+    def _additional_read(self, path):
+        head = self.job["head"]
+        return (
+            art.sha(head)
+            and self.objects.get(head, (None,))[0] == "commit"
+            and path == self._graph_route()
+        )
+
+    def verify_created_tree(self, oid):
+        absent = object()
+        with pub.diagnose(pub.FailureStage.READBACK):
+            value = self._call(
+                "GET",
+                pub.ROOT + "/git/trees/" + oid,
+                missing=True,
+                missing_value=absent,
+                require_not_found=True,
+                limit=6 * 1024 * 1024,
+            )
+        if value is absent:
+            return False
+        self.check_readback(oid, value, pub.FailureStage.READBACK)
+        return True
+
+    def _verify_content(self, kind, payload, value):
+        super()._verify_content(kind, payload, value)
+        if kind == "commit":
+            message = art.commit(payload)["message"]
+            art.need(value["message"] in (message, message.removesuffix("\n")))
+
+    def verify_candidate_graph(self, expected, trees):
+        with pub.diagnose(pub.FailureStage.GRAPH, pub.FailureReason.CONTENT):
+            art.need(
+                self.token is not None
+                and trees[""] == self.job["tree"]
+                and art.commit(self.objects[self.job["head"]][1])["tree"] == trees[""]
+            )
+            value = self._call("GET", self._graph_route())
+            return verify_graph(value, self.job["head"], self.objects, expected, trees)
 
 
 def publish(job, order, inventory, client, jwt, journal, authorize):
@@ -315,19 +706,61 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
         client.app()
         client.observe(None)
         client.workflows(inventory)
+        expected, trees = graph_inventory(client.objects, job["tree"])
+        art.need(order[-1] == job["head"])
         journal.claim(job)
         effect("mint", pub.REPO_ID, mint)
+        binding = graph_binding(job)
+        accepted = client.known_objects.intersection(client.objects)
+        deferred = []
+        ordinal = 0
         for oid in order:
-            if oid in client.known_objects:
+            kind, payload = client.objects[oid]
+            if oid in accepted and oid != job["head"]:
                 continue
             try:
                 authorize()
+                if kind == "tree":
+                    art.need(
+                        all(entry["sha"] in accepted for entry in art.tree(payload))
+                    )
                 if not client.verify(oid, allow_missing=True):
-                    effect("object", oid, lambda oid=oid: client.upload(oid))
+                    if kind == "tree":
+                        authorize()
+                        journal.append(
+                            effect_record(
+                                job["id"], "UNKNOWN", "object", art.encoded(oid)
+                            )
+                        )
+                        client.create_object(oid)
+                        if client.verify_created_tree(oid):
+                            journal.append(
+                                effect_record(
+                                    job["id"], "CONFIRMED", "object", bytes.fromhex(oid)
+                                )
+                            )
+                        else:
+                            journal.append(
+                                deferred_record(job["id"], binding, oid, ordinal)
+                            )
+                            deferred.append(oid)
+                    else:
+                        effect("object", oid, lambda oid=oid: client.upload(oid))
+                    ordinal += 1
+                accepted.add(oid)
             except pub.PublicationFailure as exc:
-                exc.object_kind = client.objects[oid][0]
+                exc.object_kind = kind
                 exc.object_oid = oid
                 raise
+        art.need(
+            job["head"] in accepted
+            and accepted == set(client.objects)
+            and set(deferred) <= set(trees.values())
+        )
+        authorize()
+        proof = client.verify_candidate_graph(expected, trees)
+        barrier = graph_record(job["id"], binding, deferred, proof)
+        journal.append(barrier)
 
         def create_ref():
             node = client.observe(None)
@@ -346,7 +779,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
             return number
 
         pr = effect("draft", job["head"], create_draft)
-    except Exception as exc:
+    except BaseException as exc:
         failure = exc
         raise
     finally:
@@ -354,7 +787,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
             if client.token is not None:
                 with pub.diagnose(pub.FailureStage.REVOKE):
                     effect("revoke", pub.REPO_ID, client.revoke, cleanup=True)
-        except pub.PublicationFailure as cleanup:
+        except (pub.PublicationFailure, KeyboardInterrupt) as cleanup:
             if failure is None:
                 raise
             raise failure from cleanup
@@ -368,6 +801,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
             "issue": job["issue"],
             "head": job["head"],
             "pr": pr,
+            "graph_sha256": art.digest(art.encoded(barrier)),
         }
     )
     return {
@@ -379,7 +813,15 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
 
 
 def reconcile_pre_ref(
-    job_data, candidate, journal, observation, *, job_sha, journal_sha
+    job_data,
+    candidate,
+    journal,
+    observation,
+    *,
+    job_sha,
+    journal_sha,
+    failure=None,
+    approval=None,
 ):
     """Correlate one retained pre-ref failure with exact offline evidence."""
     for data, limit in (
@@ -400,6 +842,19 @@ def reconcile_pre_ref(
     job = validate_job(retained, retained["expires"] - 1)
     art.need(art.digest(candidate) == job["artifact_sha256"])
     objects, _, _, _ = art.validate(candidate, job["head"], job["tree"], job["base"])
+
+    if approval is not None:
+        now = int(time.time())
+        pins = reconciliation_pins(approval, now)
+        art.need(
+            pins.get("disposition") in TREE_DISPOSITIONS
+            and pins["job_sha256"] == job_sha
+            and pins["journal_sha256"] == journal_sha
+        )
+        return reconcile_tree(
+            job, objects, journal, observation, failure, approval, pins, now
+        )
+    art.need(failure is None)
 
     proof = art.decode(observation)
     art.need(
@@ -436,16 +891,11 @@ def reconcile_pre_ref(
         and proof["object_status"] == 200
     )
 
-    claim = {
-        "phase": "CLAIM",
-        "job": job["id"],
-        "ref": job["ref"],
-        "issue": job["issue"],
-        "head": job["head"],
-    }
-    terminal_history(
-        journal, pending=(pre_ref_records(claim, oid), job["journal_sha256"])
-    )
+    exact_suffixes = [
+        pre_ref_records(claim, oid)
+        for claim in (historical_claim(job), graph_claim(job))
+    ]
+    terminal_history(journal, pending=(exact_suffixes, job["journal_sha256"]))
     pub.Client(job, objects, None).check_readback(oid, value, pub.FailureStage.READBACK)
     return {
         "disposition": PRE_REF_DISPOSITION,
@@ -457,6 +907,227 @@ def reconcile_pre_ref(
         "ref": job["ref"],
         "oid": oid,
     }
+
+
+def check_observation_window(proof, pins, now):
+    art.need(type(proof) is dict)
+    observed_at, valid_until = proof.get("observed_at"), proof.get("valid_until")
+    art.need(
+        type(observed_at) is int
+        and type(valid_until) is int
+        and 0 <= observed_at <= now < valid_until <= observed_at + 300
+        and pins["expires"] <= valid_until
+    )
+
+
+def verify_tree_observation(raw, pins, job, now, target_raw):
+    proof = art.decode(raw)
+    check_observation_window(proof, pins, now)
+    identity = (
+        tree_pin_fields()
+        | {
+            key: TREE_R4[key]
+            for key in (
+                "repo_node",
+                "owner_id",
+                "issue",
+                "issue_id",
+                "base",
+                "head",
+                "tree",
+            )
+        }
+        | {"repository": pub.REPOSITORY, "repo_id": pub.REPO_ID, "contract": CONTRACT}
+    )
+    art.need(
+        set(proof) == {"version", "identity", "observed_at", "valid_until", "reads"}
+        and type(proof["version"]) is int
+        and proof["version"] == TREE_RECOVERY_VERSION
+        and art.encoded(proof["identity"]) == art.encoded(identity)
+        and job["expires"] <= proof["observed_at"]
+    )
+    root = pub.ROOT
+    base_tree, blob = TREE_R4["base_tree"], TREE_R4["control_blob"]
+    missing = {"message": "Not Found"}
+    present = pins["disposition"] == TREE_PRESENT_DISPOSITION
+    reads = {
+        "repository": (
+            root,
+            200,
+            {
+                "full_name": pub.REPOSITORY,
+                "id": pub.REPO_ID,
+                "node_id": job["repo_node"],
+                "owner_id": job["owner_id"],
+                "default_branch": "main",
+            },
+        ),
+        "issue": (
+            root + f"/issues/{job['issue']}",
+            200,
+            {
+                "id": job["issue_id"],
+                "number": job["issue"],
+                "state": "open",
+            },
+        ),
+        "main": (root + "/branches/main", 200, {"sha": job["base"], "protected": True}),
+        "ref": (root + "/git/ref/" + job["ref"][5:], 404, missing),
+        "pulls": (pub.head_pulls(job) + "&page=1", 200, []),
+        "head": (root + "/git/commits/" + job["head"], 404, missing),
+        "target_tree": (
+            root + "/git/trees/" + pins["oid"],
+            200 if present else 404,
+            None if present else missing,
+        ),
+        "base_commit": (
+            root + "/git/commits/" + job["base"],
+            200,
+            {"sha": job["base"], "tree": base_tree},
+        ),
+        "base_tree": (root + "/git/trees/" + base_tree, 200, None),
+        "control_blob": (root + "/git/blobs/" + blob, 200, None),
+    }
+    art.need(type(proof["reads"]) is dict and set(proof["reads"]) == set(reads))
+    for name, (route, status, expected) in reads.items():
+        observation = proof["reads"][name]
+        art.need(
+            type(observation) is dict
+            and set(observation) == {"route", "status", "link", "complete", "value"}
+            and observation["route"] == route
+            and type(observation["status"]) is int
+            and observation["status"] == status
+            and observation["link"] is None
+            and observation["complete"] is True
+        )
+        if expected is not None:
+            art.need(art.encoded(observation["value"]) == art.encoded(expected))
+    verify_controls(
+        proof["reads"]["base_tree"]["value"],
+        proof["reads"]["control_blob"]["value"],
+        base_tree,
+        blob,
+    )
+
+    if present:
+        value = proof["reads"]["target_tree"]["value"]
+        reconstructed = reconstruct_observed_tree(value, pins["oid"])
+        art.need(
+            reconstructed == target_raw
+            and len(value["tree"]) == TREE_R4["present_tree_entries"]
+            and len(reconstructed) == TREE_R4["present_tree_bytes"]
+            and art.digest(reconstructed) == TREE_R4["present_tree_sha256"]
+        )
+
+
+def reconstruct_observed_tree(tree, tree_oid):
+    art.need(
+        type(tree) is dict
+        and set(tree) == {"sha", "tree", "truncated"}
+        and tree["sha"] == tree_oid
+        and tree["truncated"] is False
+        and type(tree["tree"]) is list
+        and len(tree["tree"]) <= art.MAX_OBJECTS
+    )
+    entries = tree["tree"]
+    for entry in entries:
+        art.need(
+            type(entry) is dict
+            and set(entry) == {"path", "mode", "type", "sha"}
+            and type(entry["path"]) is str
+            and 0 < len(entry["path"]) <= 255
+            and entry["mode"] in ("040000", "100644", "100755")
+            and art.sha(entry["sha"])
+        )
+    ordered = sorted(
+        entries, key=lambda e: e["path"] + ("/" if e["mode"] == "040000" else "")
+    )
+    raw = b"".join(
+        e["mode"].lstrip("0").encode()
+        + b" "
+        + e["path"].encode()
+        + b"\0"
+        + bytes.fromhex(e["sha"])
+        for e in ordered
+    )
+    art.need(art.tree(raw) == ordered and art.oid("tree", raw) == tree_oid)
+    return raw
+
+
+def verify_controls(tree, blob, tree_oid, blob_oid):
+    reconstruct_observed_tree(tree, tree_oid)
+    art.need(any(e["type"] == "blob" and e["sha"] == blob_oid for e in tree["tree"]))
+    art.need(
+        type(blob) is dict
+        and set(blob) == {"sha", "encoding", "content"}
+        and blob["sha"] == blob_oid
+        and blob["encoding"] == "base64"
+        and type(blob["content"]) is str
+        and len(blob["content"]) <= 4 * ((art.MAX_OBJECT + 2) // 3)
+    )
+    data = base64.b64decode(blob["content"], validate=True)
+    art.need(
+        len(data) <= art.MAX_OBJECT
+        and base64.b64encode(data).decode() == blob["content"]
+        and art.oid("blob", data) == blob_oid
+    )
+
+
+def reconcile_tree(job, objects, journal, observation, failure, approval, pins, now):
+    art.need(
+        job["id"] == pins["job"]
+        and job["artifact_sha256"] == pins["candidate_sha256"]
+        and job["journal_sha256"] == TREE_R4["prefix_sha256"]
+        and all(
+            job[key] == TREE_R4[key]
+            for key in (
+                "repo_node",
+                "owner_id",
+                "issue",
+                "issue_id",
+                "base",
+                "head",
+                "tree",
+                "ref",
+            )
+        )
+        and art.digest(journal) == pins["journal_sha256"]
+        and art.digest(observation) == pins["observation_sha256"]
+        and type(failure) is bytes
+        and 0 < len(failure) <= 4096
+        and art.digest(failure) == pins["failure_sha256"]
+    )
+    oid = pins["oid"]
+    art.need(
+        oid in objects and objects[oid][0] == "tree" and art.oid(*objects[oid]) == oid
+    )
+    expected_failure = {
+        "contract": CONTRACT,
+        "failure": {
+            "http_status": 404,
+            "kind": "tree",
+            "oid": oid,
+            "operation": "object",
+            "reason": "unexpected_status",
+            "stage": "object_readback",
+        },
+        "status": "UNKNOWN_NEEDS_HUMAN",
+    }
+    art.need(art.encoded(art.decode(failure)) == art.encoded(expected_failure))
+    verify_tree_observation(observation, pins, job, now, objects[oid][1])
+    suffix = pre_ref_records(historical_claim(job), oid)
+    terminal_history(journal, pending=([suffix], TREE_R4["prefix_sha256"]))
+    art.need(journal.count(b"\n") == 20)
+    result = {key: value for key, value in pins.items() if key != "expires"} | {
+        "approval_sha256": art.digest(approval),
+        "prefix_sha256": TREE_R4["prefix_sha256"],
+        "head": job["head"],
+        "tree": job["tree"],
+    }
+
+    if pins["disposition"] == TREE_PRESENT_DISPOSITION:
+        result["target_tree_sha256"] = art.digest(objects[oid][1])
+    return result
 
 
 def diagnostic(exc):
@@ -494,12 +1165,29 @@ def is_digest(value):
 
 def reconciliation_pins(raw, now):
     approval = art.decode(raw)
-    art.need(
-        type(approval) is dict and set(approval) == RECONCILIATION_PINS | {"expires"}
-    )
+    art.need(type(approval) is dict)
+    if "disposition" in approval:
+        art.need(
+            set(approval) == TREE_APPROVAL_FIELDS
+            and approval["disposition"] in TREE_DISPOSITIONS
+            and type(approval["version"]) is int
+            and approval["version"] == TREE_RECOVERY_VERSION
+            and approval["historical_basis"] == HISTORICAL_BASIS
+            and all(approval[key] == value for key, value in tree_pin_fields().items())
+        )
+        if approval["disposition"] == TREE_PRESENT_DISPOSITION:
+            art.need(approval["failure_sha256"] == TREE_R4["present_failure_sha256"])
+    else:
+        art.need(set(approval) == RECONCILIATION_PINS | {"expires"})
     expires = approval["expires"]
     art.need(type(expires) is int and now < expires <= now + 300)
-    art.need(all(is_digest(approval[field]) for field in RECONCILIATION_PINS))
+    art.need(
+        all(
+            is_digest(value)
+            for key, value in approval.items()
+            if key.endswith("_sha256")
+        )
+    )
     return approval
 
 
@@ -531,12 +1219,21 @@ def main(argv=None):
                     and int(time.time()) < pins["expires"]
                 )
 
+            recovery_inputs = (
+                {
+                    "approval": approval,
+                    "failure": read_file(str(FAILURE_EVIDENCE), 0, 4096),
+                }
+                if pins.get("disposition") in TREE_DISPOSITIONS
+                else {}
+            )
             result = journal.reconcile(
                 read_file(str(JOB), 0, 16384),
                 read_file(str(ARTIFACT), 0, art.MAX_WIRE),
                 read_file(str(OBSERVATION), 0, 6 * 1024 * 1024),
                 pins,
                 authorize_reconciliation,
+                **recovery_inputs,
             )
             print(art.encoded({**result, "contract": CONTRACT}).decode())
             return 0
@@ -585,14 +1282,14 @@ def main(argv=None):
                 job,
                 order,
                 inventory,
-                pub.Client(job, objects, wire),
+                StandardClient(job, objects, wire),
                 jwt,
                 journal,
                 authorize,
             )
         print(art.encoded({**result, "contract": CONTRACT}).decode())
         return 0
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
         uncertain = start is not None and (
             journal.poisoned or len(journal.events) != start
         )
