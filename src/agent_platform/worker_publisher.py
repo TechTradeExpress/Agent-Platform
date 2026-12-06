@@ -348,6 +348,7 @@ class FailureStage(StrEnum):
     POST = "object_post"
     POST_RESPONSE = "object_post_response"
     READBACK = "object_readback"
+    GRAPH = "commit_addressed_graph"
     MINT = "token_mint"
     DRAFT = "draft_create"
     REVOKE = "token_revoke"
@@ -403,6 +404,9 @@ class Client:
         self.jwt = None
         self.deadline = time.monotonic() + 300
 
+    def _additional_read(self, path):
+        return False
+
     def _call(
         self,
         method,
@@ -412,6 +416,7 @@ class Client:
         jwt=False,
         missing=False,
         missing_value=None,
+        require_not_found=False,
         limit=2 * 1024 * 1024,
     ):
         j = self.job
@@ -448,7 +453,10 @@ class Client:
             ("POST", ROOT + "/pulls"),
         }
         art.need(
-            (method == "GET" and path in reads | object_reads)
+            (
+                method == "GET"
+                and (path in reads | object_reads or self._additional_read(path))
+            )
             or (method, path) in writes
         )
         if method != "GET":
@@ -547,6 +555,11 @@ class Client:
         )
         if status != expected_status and not (missing and status == 404):
             raise ExchangeFailure(FailureReason.STATUS, status=status)
+        if status == 404 and require_not_found:
+            if type(value) is not dict or value.get("message") != "Not Found":
+                raise ExchangeFailure(
+                    FailureReason.RESPONSE, status=status, detail="response_schema"
+                )
         return missing_value if status == 404 else value
 
     def app(self):
@@ -763,7 +776,7 @@ class Client:
             and node["number"] == j["issue"]
         )
 
-    def upload(self, s):
+    def create_object(self, s):
         kind, payload = self.objects[s]
         if kind == "blob":
             body = {"content": base64.b64encode(payload).decode(), "encoding": "base64"}
@@ -785,6 +798,9 @@ class Client:
             raise
         with diagnose(FailureStage.POST_RESPONSE):
             check_object_sha(v, s, status=201)
+
+    def upload(self, s):
+        self.create_object(s)
         self.verify(s)
         return bytes.fromhex(s)
 

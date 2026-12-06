@@ -275,6 +275,24 @@ class Wire:
             status, value = 201, {"number": 111}
         elif path == p.ROOT + "/git/commits/" + j["base"]:
             value = {"sha": j["base"], "tree": {"sha": "e" * 40}}
+        elif path == p.ROOT + "/git/trees/" + j["head"] + "?recursive=1":
+            assert secret == "INSTALLATION_FAKE_PRIVATE"
+            assert limit == 2 * 1024 * 1024
+            kind, raw = self.objects[j["head"]]
+            assert kind == "commit"
+
+            def descendants(oid, prefix=""):
+                for entry in a.tree(self.objects[oid][1]):
+                    name = prefix + entry["path"]
+                    yield entry | {"path": name}
+                    if entry["type"] == "tree":
+                        yield from descendants(entry["sha"], name + "/")
+
+            value = {
+                "sha": j["head"],
+                "truncated": False,
+                "tree": list(descendants(a.commit(raw)["tree"])),
+            }
         elif path.endswith("?recursive=1"):
             value = {"sha": "e" * 40, "truncated": False, "tree": []}
         elif method == "POST" and "/git/" in path:

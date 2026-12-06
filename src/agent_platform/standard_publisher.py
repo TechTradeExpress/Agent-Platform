@@ -26,6 +26,8 @@ RECONCILIATION = ROOT / "pre-ref-approval.json"
 OBSERVATION = ROOT / "pre-ref-observation.json"
 ABORTED = "ABORTED_RECONCILED"
 PRE_REF_DISPOSITION = "PRE_REF_BLOB_PRESENT_REVOKED"
+DEFERRED_TREE = "DEFERRED_TREE"
+GRAPH_VERIFIED = "GRAPH_VERIFIED"
 RECONCILIATION_PINS = {"job_sha256", "journal_sha256", "observation_sha256"}
 JOURNAL = "/var/lib/ap-standard-publisher/journal"
 CONTRACT = "standard-worker01"
@@ -221,11 +223,45 @@ def validate_claim(claim):
     )
 
 
+def graph_binding(job):
+    return {
+        "head": job["head"],
+        "tree": job["tree"],
+        "candidate_sha256": job["artifact_sha256"],
+    }
+
+
+def deferred_record(job_id, binding, oid, ordinal):
+    return {
+        "phase": DEFERRED_TREE,
+        "job": job_id,
+        **binding,
+        "oid": oid,
+        "ordinal": ordinal,
+        "post_status": 201,
+        "readback_status": 404,
+    }
+
+
+def graph_record(job_id, binding, deferred, inventory_digest):
+    return {
+        "phase": GRAPH_VERIFIED,
+        "job": job_id,
+        **binding,
+        "deferred_sha256": art.digest(art.encoded(deferred)),
+        "inventory_sha256": inventory_digest,
+    }
+
+
 def validate_complete(records):
     claim, terminal = records[0], records[-1]
     job_id, pr = claim["job"], terminal.get("pr")
     art.need(type(pr) is int and pr > 0)
-    art.need(terminal == dict(claim, phase="COMPLETE", pr=pr))
+    expected_terminal = dict(claim, phase="COMPLETE", pr=pr)
+    if "graph_sha256" in terminal:
+        art.need(is_digest(terminal["graph_sha256"]))
+        expected_terminal["graph_sha256"] = terminal["graph_sha256"]
+    art.need(terminal == expected_terminal)
     tail = [
         effect_record(job_id, "UNKNOWN", "ref", art.encoded(claim["ref"])),
         effect_record(job_id, "CONFIRMED", "ref", bytes.fromhex(claim["head"])),
@@ -237,20 +273,81 @@ def validate_complete(records):
     art.need(len(records) >= 10 and records[1:3] == mint_records(job_id))
     art.need(records[-len(tail) :] == tail)
     objects = records[3 : -len(tail)]
+    barrier = (
+        objects.pop()
+        if objects and objects[-1].get("phase") == GRAPH_VERIFIED
+        else None
+    )
+    deferred = []
+    binding = None
+    art.need((barrier is not None) == ("graph_sha256" in terminal))
+    if barrier is not None:
+        binding = {
+            key: barrier.get(key) for key in ("head", "tree", "candidate_sha256")
+        }
+        art.need(
+            binding["head"] == claim["head"]
+            and art.sha(binding["tree"])
+            and is_digest(binding["candidate_sha256"])
+            and is_digest(barrier.get("inventory_sha256"))
+            and terminal["graph_sha256"] == art.digest(art.encoded(barrier))
+        )
     art.need(len(objects) % 2 == 0 and len(objects) // 2 <= art.MAX_OBJECTS)
     unknown, confirmed = set(), set()
-    for before, after in zip(objects[::2], objects[1::2], strict=True):
-        for record, phase, seen in (
-            (before, "UNKNOWN", unknown),
-            (after, "CONFIRMED", confirmed),
-        ):
-            digest = record.get("digest")
-            art.need(is_digest(digest) and digest not in seen)
-            art.need(
-                record
-                == dict(job=job_id, phase=phase, operation="object", digest=digest)
+    head_intent = art.digest(art.encoded(claim["head"]))
+    for ordinal, (before, after) in enumerate(
+        zip(objects[::2], objects[1::2], strict=True)
+    ):
+        before_digest = before.get("digest")
+        art.need(
+            is_digest(before_digest)
+            and before_digest not in unknown
+            and before
+            == dict(
+                job=job_id, phase="UNKNOWN", operation="object", digest=before_digest
             )
-            seen.add(digest)
+        )
+        unknown.add(before_digest)
+        if after.get("phase") == DEFERRED_TREE:
+            oid = after.get("oid")
+            art.need(
+                binding is not None
+                and art.sha(oid)
+                and oid != claim["head"]
+                and before
+                == effect_record(job_id, "UNKNOWN", "object", art.encoded(oid))
+                and after == deferred_record(job_id, binding, oid, ordinal)
+                and type(after["ordinal"]) is int
+                and type(after["post_status"]) is int
+                and type(after["readback_status"]) is int
+            )
+            after_digest = art.digest(bytes.fromhex(oid))
+            deferred.append(oid)
+        else:
+            after_digest = after.get("digest")
+            art.need(
+                is_digest(after_digest)
+                and after
+                == dict(
+                    job=job_id,
+                    phase="CONFIRMED",
+                    operation="object",
+                    digest=after_digest,
+                )
+            )
+        art.need(after_digest not in confirmed)
+        if barrier is not None and before_digest == head_intent:
+            art.need(
+                ordinal == len(objects) // 2 - 1
+                and after.get("phase") == "CONFIRMED"
+                and after_digest == art.digest(bytes.fromhex(claim["head"]))
+            )
+        confirmed.add(after_digest)
+    if barrier is not None:
+        art.need(
+            barrier
+            == graph_record(job_id, binding, deferred, barrier["inventory_sha256"])
+        )
 
 
 def terminal_history(raw, *, pending=None):
@@ -293,6 +390,119 @@ def terminal_history(raw, *, pending=None):
     return seen, refs, issues
 
 
+def graph_inventory(objects, root):
+    entries, trees = {}, {}
+
+    def walk(oid, parent, depth):
+        art.need(depth <= 32 and len(trees) < art.MAX_OBJECTS)
+        kind, payload = objects[oid]
+        art.need(kind == "tree")
+        trees[parent] = oid
+        for entry in art.tree(payload):
+            path = parent + "/" + entry["path"] if parent else entry["path"]
+            art.need(len(path) <= 1024 and len(entries) < art.MAX_OBJECTS)
+            target = entry["sha"]
+            art.need(objects[target][0] == entry["type"] and path not in entries)
+            entries[path] = {**entry, "path": path}
+            if entry["type"] == "tree":
+                walk(target, path, depth + 1)
+
+    walk(root, "", 0)
+    return entries, trees
+
+
+def verify_graph(value, head, objects, expected, trees):
+    pub.check_object_sha(value, head, status=200)
+    entries = value.get("tree")
+    art.need(
+        value.get("truncated") is False
+        and type(entries) is list
+        and len(entries) == len(expected)
+    )
+    children, seen = {}, set()
+    for entry in entries:
+        art.need(type(entry) is dict and type(entry.get("path")) is str)
+        path = entry["path"]
+        art.need(path not in seen and path in expected)
+        seen.add(path)
+        fields = {key: entry.get(key) for key in ("path", "mode", "type", "sha")}
+        art.need(fields == expected[path])
+        parent, _, name = path.rpartition("/")
+        art.need(parent in trees)
+        children.setdefault(parent, []).append((name, fields["mode"], fields["sha"]))
+
+    reconstructed = {}
+    # Parents were visited before children when constructing the inventory.
+    for path, oid in reversed(trees.items()):
+        entries = children.get(path, ())
+        canonical = b"".join(
+            mode.lstrip("0").encode()
+            + b" "
+            + name.encode()
+            + b"\0"
+            + bytes.fromhex(
+                reconstructed[path + "/" + name if path else name]
+                if mode == "040000"
+                else target
+            )
+            for name, mode, target in sorted(
+                entries,
+                key=lambda entry: entry[0] + ("/" if entry[1] == "040000" else ""),
+            )
+        )
+        actual = art.oid("tree", canonical)
+        art.need(actual == oid and objects[oid] == ("tree", canonical))
+        reconstructed[path] = actual
+    return art.digest(art.encoded([expected[path] for path in sorted(expected)]))
+
+
+class StandardClient(pub.Client):
+    """The Standard transaction adds one candidate-pinned recursive GET."""
+
+    def _graph_route(self):
+        return pub.ROOT + "/git/trees/" + self.job["head"] + "?recursive=1"
+
+    def _additional_read(self, path):
+        head = self.job["head"]
+        return (
+            art.sha(head)
+            and self.objects.get(head, (None,))[0] == "commit"
+            and path == self._graph_route()
+        )
+
+    def verify_created_tree(self, oid):
+        absent = object()
+        with pub.diagnose(pub.FailureStage.READBACK):
+            value = self._call(
+                "GET",
+                pub.ROOT + "/git/trees/" + oid,
+                missing=True,
+                missing_value=absent,
+                require_not_found=True,
+                limit=6 * 1024 * 1024,
+            )
+        if value is absent:
+            return False
+        self.check_readback(oid, value, pub.FailureStage.READBACK)
+        return True
+
+    def _verify_content(self, kind, payload, value):
+        super()._verify_content(kind, payload, value)
+        if kind == "commit":
+            message = art.commit(payload)["message"]
+            art.need(value["message"] in (message, message.removesuffix("\n")))
+
+    def verify_candidate_graph(self, expected, trees):
+        with pub.diagnose(pub.FailureStage.GRAPH, pub.FailureReason.CONTENT):
+            art.need(
+                self.token is not None
+                and trees[""] == self.job["tree"]
+                and art.commit(self.objects[self.job["head"]][1])["tree"] == trees[""]
+            )
+            value = self._call("GET", self._graph_route())
+            return verify_graph(value, self.job["head"], self.objects, expected, trees)
+
+
 def publish(job, order, inventory, client, jwt, journal, authorize):
     def effect(operation, target, action, *, cleanup=False):
         if not cleanup:
@@ -315,19 +525,61 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
         client.app()
         client.observe(None)
         client.workflows(inventory)
+        expected, trees = graph_inventory(client.objects, job["tree"])
+        art.need(order[-1] == job["head"])
         journal.claim(job)
         effect("mint", pub.REPO_ID, mint)
+        binding = graph_binding(job)
+        accepted = client.known_objects.intersection(client.objects)
+        deferred = []
+        ordinal = 0
         for oid in order:
-            if oid in client.known_objects:
+            kind, payload = client.objects[oid]
+            if oid in accepted and oid != job["head"]:
                 continue
             try:
                 authorize()
+                if kind == "tree":
+                    art.need(
+                        all(entry["sha"] in accepted for entry in art.tree(payload))
+                    )
                 if not client.verify(oid, allow_missing=True):
-                    effect("object", oid, lambda oid=oid: client.upload(oid))
+                    if kind == "tree":
+                        authorize()
+                        journal.append(
+                            effect_record(
+                                job["id"], "UNKNOWN", "object", art.encoded(oid)
+                            )
+                        )
+                        client.create_object(oid)
+                        if client.verify_created_tree(oid):
+                            journal.append(
+                                effect_record(
+                                    job["id"], "CONFIRMED", "object", bytes.fromhex(oid)
+                                )
+                            )
+                        else:
+                            journal.append(
+                                deferred_record(job["id"], binding, oid, ordinal)
+                            )
+                            deferred.append(oid)
+                    else:
+                        effect("object", oid, lambda oid=oid: client.upload(oid))
+                    ordinal += 1
+                accepted.add(oid)
             except pub.PublicationFailure as exc:
-                exc.object_kind = client.objects[oid][0]
+                exc.object_kind = kind
                 exc.object_oid = oid
                 raise
+        art.need(
+            job["head"] in accepted
+            and accepted == set(client.objects)
+            and set(deferred) <= set(trees.values())
+        )
+        authorize()
+        proof = client.verify_candidate_graph(expected, trees)
+        barrier = graph_record(job["id"], binding, deferred, proof)
+        journal.append(barrier)
 
         def create_ref():
             node = client.observe(None)
@@ -346,7 +598,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
             return number
 
         pr = effect("draft", job["head"], create_draft)
-    except Exception as exc:
+    except BaseException as exc:
         failure = exc
         raise
     finally:
@@ -354,7 +606,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
             if client.token is not None:
                 with pub.diagnose(pub.FailureStage.REVOKE):
                     effect("revoke", pub.REPO_ID, client.revoke, cleanup=True)
-        except pub.PublicationFailure as cleanup:
+        except (pub.PublicationFailure, KeyboardInterrupt) as cleanup:
             if failure is None:
                 raise
             raise failure from cleanup
@@ -368,6 +620,7 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
             "issue": job["issue"],
             "head": job["head"],
             "pr": pr,
+            "graph_sha256": art.digest(art.encoded(barrier)),
         }
     )
     return {
@@ -585,14 +838,14 @@ def main(argv=None):
                 job,
                 order,
                 inventory,
-                pub.Client(job, objects, wire),
+                StandardClient(job, objects, wire),
                 jwt,
                 journal,
                 authorize,
             )
         print(art.encoded({**result, "contract": CONTRACT}).decode())
         return 0
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt) as exc:
         uncertain = start is not None and (
             journal.poisoned or len(journal.events) != start
         )

@@ -396,7 +396,9 @@ def test_standard_revoke_bad_framing_keeps_token_and_does_not_retry(wire):
 
 @pytest.mark.parametrize("kind", ["tree", "commit"])
 @pytest.mark.parametrize("revoke_status", [b"204 No Content", b"503 Unavailable"])
-def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_status):
+def test_standard_accepted_object_post_then_blocking_readback(
+    wire, kind, revoke_status
+):
     import time
 
     from agent_platform import standard_publisher as standard
@@ -413,12 +415,13 @@ def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_stat
         f"committer {identity}\n\nSynthetic object lifecycle\n"
     ).encode()
     head = art.oid("commit", commit)
-    oid, payload = (tree_oid, tree) if kind == "tree" else (head, commit)
+    oid = tree_oid if kind == "tree" else head
     collection = pub.ROOT + "/git/" + kind + "s"
     resource = collection + "/" + oid
     missing = (
         b'HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n{"message":"Not Found"}'
     )
+    readback = missing if kind == "commit" else missing.replace(b'"Not Found"', b"null")
     wire.responses = iter(
         [
             missing,
@@ -426,7 +429,7 @@ def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_stat
             + resource.encode()
             + b"\r\nConnection: close\r\n\r\n"
             + art.encoded({"sha": oid}),
-            missing,
+            readback,
             b"HTTP/1.1 " + revoke_status + b"\r\nConnection: close\r\n\r\n",
         ]
     )
@@ -438,11 +441,17 @@ def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_stat
         "bot_login": "fixture[bot]",
         "pr": None,
         "head": head,
+        "tree": tree_oid,
+        "artifact_sha256": "1" * 64,
         "expires": int(time.time()) + 60,
     }
-    client = pub.Client(
+    client = standard.StandardClient(
         job,
-        {oid: (kind, payload)},
+        {
+            blob_oid: ("blob", b"synthetic object lifecycle\n"),
+            tree_oid: ("tree", tree),
+            head: ("commit", commit),
+        },
         transport.HTTPS.homelab(wire.peer[0], standard_creation=True),
     )
 
@@ -455,7 +464,7 @@ def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_stat
 
     def workflows(inventory):
         assert inventory == []
-        client.known_objects = set()
+        client.known_objects = {blob_oid} if kind == "tree" else {blob_oid, tree_oid}
 
     client.app = lambda: None
     client.observe = observe
@@ -469,14 +478,23 @@ def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_stat
     )
 
     with pytest.raises(pub.PublicationFailure) as exc:
-        standard.publish(job, [oid], [], client, "SYNTHETIC_JWT", journal, lambda: None)
+        standard.publish(
+            job,
+            [blob_oid, tree_oid, head],
+            [],
+            client,
+            "SYNTHETIC_JWT",
+            journal,
+            lambda: None,
+        )
     assert standard.diagnostic(exc.value) == {
         "stage": "object_readback",
-        "reason": "unexpected_status",
+        "reason": "unexpected_status" if kind == "commit" else "invalid_response",
         "http_status": 404,
         "operation": "object",
         "kind": kind,
         "oid": oid,
+        **({"response_check": "response_schema"} if kind == "tree" else {}),
     }
     expected = standard.pre_ref_records(claim, oid)
     if revoke_status == b"204 No Content":
@@ -497,3 +515,44 @@ def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_stat
         [b"GET", resource.encode()],
         [b"DELETE", b"/installation/token"],
     ]
+
+
+@pytest.mark.parametrize(
+    ("response", "check"),
+    [
+        (b"Content-Length: 2097153\r\n\r\n", "size"),
+        (b'Connection: close\r\n\r\n{"sha":"abc","sha":"def"}', "body_json"),
+        (b"Content-Length: 2\r\n\r\n{", "framing"),
+    ],
+)
+def test_standard_recursive_tree_enforces_existing_transport_bounds(
+    wire, response, check
+):
+    import time
+
+    from agent_platform import standard_publisher as standard
+    from agent_platform import worker_publisher as pub
+
+    head = "1" * 40
+    job = {
+        "head": head,
+        "pr": None,
+        "issue": 241,
+        "installation_id": 1,
+        "bot_login": "fixture[bot]",
+        "ref": "refs/heads/feature/issue-241-fixture",
+        "expires": int(time.time()) + 60,
+    }
+    wire.response = b"HTTP/1.1 200 OK\r\n" + response
+    client = standard.StandardClient(
+        job,
+        {head: ("commit", b"fixture")},
+        transport.HTTPS.homelab(wire.peer[0], standard_creation=True),
+    )
+    client.token = "FIXTURE_TOKEN"
+    route = pub.ROOT + "/git/trees/" + head + "?recursive=1"
+    with pytest.raises(transport.ExchangeFailure) as error:
+        client._call("GET", route)
+    assert error.value.reason == transport.FailureReason.RESPONSE
+    assert error.value.detail == check
+    assert wire.routes == [[b"GET", route.encode()]]

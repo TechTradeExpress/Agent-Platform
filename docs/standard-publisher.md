@@ -136,7 +136,9 @@ retrospectively confirm that sequence.
 For a fresh, separately approved attempt, Standard checks an exact object
 before creating it. A 404 permits one POST with the existing journal guards.
 A matching object is reused after verification. A malformed response, wrong
-SHA, mismatched contents, or uncertain POST/readback stops the attempt.
+SHA, mismatched contents, or uncertain POST/readback stops the attempt. The
+STD-04 rule below narrowly admits an exact accepted tree creation followed
+by a valid direct 404 to the candidate graph verification barrier.
 A Standard 201 for a Git object or pull request may carry a single Location
 header for that exact resource on the fixed GitHub API origin. The header is
 metadata only. Standard checks the POST result and reads objects back on their
@@ -221,3 +223,105 @@ uv run --offline --locked pytest -q tests/test_worker_publish_https.py \
 The HTTP fixture parses a synthetic 201 carrying a Location header. It
 reproduces a defect in the earlier transport. The original R3 POST headers
 were unavailable, so the historical cause remains unconfirmed.
+
+## STD-04 candidate graph verification before publication
+
+Phase C.1 changes verification timing in the operator-run Standard
+transaction. The separately approved job still pins the repository, exact
+AP-WP/1 artifact, commit, root tree, and base. The runner validates that
+artifact and calculates the recursive inventory before claiming the job or
+minting a token. The existing base proof and workflow checks still apply.
+
+For each candidate object outside the base proof, the runner attempts direct
+verification. An initial 404 can admit the ordinary one-shot creation
+operation and does not establish that the object is absent. Standard can
+defer verification only for a locally validated candidate tree whose
+dependencies have been satisfied, whose durable object intent preceded the
+POST, and whose validated HTTP 201 returned the expected SHA. The subsequent
+direct read must return a valid HTTP 404 with GitHub's `Not Found` message.
+The accepted tree can satisfy a dependency for a parent tree in this same
+transaction. Transport, framing, authorization, other status, SHA, and
+content failures stop the transaction. Blobs and commits continue to require
+exact verification, subject to the existing independently established base
+proof for candidate blobs and trees. An uncertain POST is never retried.
+
+After independently reading and verifying the exact candidate commit, the
+runner issues one GET to
+`/repos/TechTradeExpress/Agent-Platform/git/trees/<candidate-commit>?recursive=1`.
+The read stays on the existing verified GitHub origin and pinned IPv4 peer,
+using the scoped installation token, five-second exchange deadline, existing
+two-MiB recursive response limit, and existing 4,096-entry bound. Candidates
+that cannot fit those bounds stop before publication. No alternative
+transport or tree-addressed fallback participates in the barrier.
+
+The response must identify the requested commit and explicitly have
+`truncated: false`. Every flattened entry must match exactly one local
+path, mode, type, and object SHA, including tree entries and each occurrence
+of a repeated subtree. The runner rebuilds Git tree bytes bottom-up,
+including the root, and verifies each tree's SHA and bytes against the
+candidate. The independently verified commit must name that same root.
+The response's top-level SHA confirms the requested commit only. The
+barrier applies to every new Standard publication, including attempts with
+zero deferred trees. It must be durably recorded before ref intent.
+
+### Standard Journal compatibility and failure states
+
+All new records use the existing canonical JSON, previous-record hash chain,
+append and fsync, locked store, job ID, and operator-pinned journal digest.
+
+| Record | Exact meaning |
+| --- | --- |
+| Object `UNKNOWN` | Existing durable intent, immediately before the single object POST. Its digest is SHA256 of the canonical JSON string containing the expected OID. |
+| Object `CONFIRMED` | Existing exact direct verification after creation. Its digest is SHA256 of the binary Git OID. |
+| `DEFERRED_TREE` | Immediately follows and binds to the matching object `UNKNOWN`. Fields include `job`, `head`, root `tree`, `candidate_sha256`, `oid`, the zero-based object mutation `ordinal`, `post_status: 201` and `readback_status: 404`. This is acceptance evidence only and does not satisfy the pre-ref verification barrier. |
+| `GRAPH_VERIFIED` | Follows all object effects and exact commit verification, immediately before ref intent. It binds `job`, `head`, root `tree`, and `candidate_sha256`. `deferred_sha256` hashes the canonical JSON array of deferred OIDs in effect order. `inventory_sha256` hashes the canonical JSON array of exact recursive entries sorted by full path. The barrier resolves all deferred trees together. |
+| `COMPLETE` | The existing terminal fields plus `graph_sha256`, which hashes the canonical barrier record. Ref, Draft, and revocation intent and confirmation remain mandatory. |
+
+Replay validates exact record shapes, order, digests, and matching
+candidate bindings. Deferred OIDs must match unique object intents at their
+recorded ordinals. If the commit was created, its verified object effect
+must be the last object effect. A graph-bound completion requires exactly
+one matching barrier in the pre-ref position. The journal's operator-pinned
+digest remains the trust anchor. The journal records attest to verified
+observations made by the runner. They do not contain the remote response
+bytes or the full candidate graph for an independent re-verification.
+
+| History or failure | Admission and evidence |
+| --- | --- |
+| Valid historical `COMPLETE` with ordinary object pairs | Accepted in its original format. Its spent job, Issue, and ref constraints still apply. |
+| Valid historical `PRE_REF_BLOB_PRESENT_REVOKED` | Accepted under the existing exact suffix and proof rules. Its job ID remains spent. |
+| Historical R4 tree suffix | Remains blocked. A new deferred record cannot be inferred from its historical object intent or inserted into that history. |
+| Confirmed tree creation awaiting graph verification | Append and retain the deferred acceptance only. A stop here leaves the journal incomplete and ineligible for automatic admission or blob reconciliation. |
+| Commit or graph verification fails | Stop before any ref or Draft intent. Preserve the existing records and attempt the existing journaled revocation when the token is available. |
+| Interrupted or inability to durably append | Stop the mutation path. A poisoned journal can prevent durable revocation intent. Preserve cleanup uncertainty and use the separately authorized operator process. |
+| Failure after the verified barrier | Use the existing uncertain-ref or uncertain-Draft handling if the corresponding intent was written. A barrier alone does not close an attempt. |
+| Missing, misplaced, duplicated, mismatched, or prematurely confirmed deferred records | Reject admission, including when a graph-bound completion is missing its exact barrier. |
+
+The hardened Publisher, autonomous runtime, release gates, and main merge
+freeze retain their existing approval requirements. Phase C.1 does not
+authorize a live publication or a new recovery disposition.
+
+### Laboratory basis
+
+Phase B reproduced the production R4 symptom in the isolated
+`TechTradeExpress/agent-platform-publisher-lab` repository. Three tree creation
+methods returned exact-SHA HTTP 201 followed by persistent tree-addressed
+HTTP 404. Blob creation and exact readback succeeded. In Phase B.2 a commit
+referenced the previously created Trial B tree, and exact commit readback
+succeeded while direct tree readback continued to return 404.
+
+| Item | Accepted identity or outcome |
+| --- | --- |
+| Trial B tree | `52ee95a63b545b4de67a44015d81d13fd5ff7e90` |
+| Phase B.2 commit | `cacf9177d5867dfa508412c2c1a39004a4efed5f` |
+| Phase B.2 report SHA256 | `e08b09ba34d9a5456b59ab82fb4deda1e5ef9f4a22eb5542848b155582ee2055` |
+| Phase B.2 outcome | `COMMIT_VERIFIED_TREE_PERSISTENT_404` |
+| Independent connector and WSL outcome | `STD04_COMMIT_ADDRESSED_TREE=PASS` |
+
+Commit-addressed nonrecursive and recursive reads returned HTTP 200 with
+128 and 130 exact entries, respectively. Recursive readback reported
+`truncated: false`. Independent reconstruction matched the expected Git
+tree SHA. The response SHA identified the commit. The laboratory created
+no ref or PR, confirmed token revocation, and observed unchanged laboratory
+and production main. Phase B.3 is deferred. The internal GitHub cause and a
+general object persistence or visibility guarantee remain unestablished.
