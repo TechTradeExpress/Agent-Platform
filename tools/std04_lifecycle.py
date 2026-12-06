@@ -69,6 +69,10 @@ CHANNELS = (("writer", "fixed"), ("observer", "fixed"), ("writer", "ordinary"))
 class Stop(Exception):
     """Fixed diagnostic codes only. No server text or exception details."""
 
+    def __init__(self, code):
+        super().__init__(code)
+        self.code = code
+
 
 def need(condition, reason):
     if not condition:
@@ -671,6 +675,16 @@ class HTTPS:
             connection.close()
 
 
+def failure_reason(error):
+    if isinstance(error, Stop):
+        return error.code
+    if isinstance(error, KeyboardInterrupt):
+        return "interrupted"
+    if isinstance(error, (OSError, ValueError, RecursionError)):
+        return "local_failure"
+    return "unexpected_exception"
+
+
 class Session:
     def __init__(
         self,
@@ -683,6 +697,7 @@ class Session:
         sleep=time.sleep,
         allow_ref=False,
         allow_draft=False,
+        journal=None,
     ):
         self.wire = wire
         self.seed = seed
@@ -692,6 +707,8 @@ class Session:
         self.budget = budget if budget is not None else Budget()
         self.sleep = sleep
         self.allow_ref, self.allow_draft = allow_ref, allow_draft
+        self.journal = journal
+        self.interrupted = False
         self.branch = "std04-" + label
         self.ref = "refs/heads/" + self.branch
         self.ref_route, self.pull_query = inventory_routes(label)
@@ -734,6 +751,27 @@ class Session:
         self.trial = None
         self.mint_started = False
 
+    def interrupt(self, _signum, _frame):
+        # Defer termination across exchange completion and token assignment.
+        self.interrupted = True
+
+    def checkpoint(self, record):
+        if self.journal is not None:
+            try:
+                preserve(self.journal, encode(record) + b"\n")
+            except (Exception, KeyboardInterrupt) as error:
+                self.journal = None
+                self.report["evidence_failure"] = "journal_write_failed"
+                if isinstance(error, KeyboardInterrupt):
+                    self.interrupted = True
+
+    def safe_writer(self, token):
+        return (
+            isinstance(token, str)
+            and token not in (self.secrets["app"], self.secrets["observer"])
+            and re.fullmatch(r"[A-Za-z0-9_]{1,8192}", token) is not None
+        )
+
     def request(
         self,
         method,
@@ -753,6 +791,11 @@ class Session:
                 ROOT + "/git/refs": "ref",
                 ROOT + "/pulls": "draft",
             }.get(route, "object")
+        if category in ("object", "ref", "draft", "revoke") or actor == "writer":
+            need(
+                actor == "writer" and self.safe_writer(self.secrets.get("writer")),
+                "unsafe_writer_credential",
+            )
         need(category != "ref" or self.allow_ref, "ref_approval_required")
         need(
             category != "draft" or self.allow_ref and self.allow_draft,
@@ -776,10 +819,18 @@ class Session:
         }
         if category == "ref":
             event["branch"] = self.branch
+        index = len(self.report["events"])
         self.report["events"].append(event)
         started = self.budget.clock()
         try:
+            self.checkpoint(
+                {"record": "request_intent", "index": index, "event": event}
+            )
+            if category != "revoke":
+                need(not self.interrupted, "interrupted")
+                need("evidence_failure" not in self.report, "journal_write_failed")
             timeout = self.budget.exchange(category)
+            event["attempted"] = True
             if category == "mint":
                 self.mint_started = True
             status, value = self.wire(
@@ -789,9 +840,8 @@ class Session:
             # Retain the minted token even if subsequent scope checks fail.
             if category == "mint" and status == 201 and isinstance(value, dict):
                 token = value.get("token")
-                if isinstance(token, str) and re.fullmatch(
-                    r"[A-Za-z0-9_]{1,8192}", token
-                ):
+                event["safe_writer_token_recovered"] = self.safe_writer(token)
+                if event["safe_writer_token_recovered"]:
                     self.secrets["writer"] = token
             need(status in statuses, "unexpected_status")
             metadata = event.get("metadata", {})
@@ -833,11 +883,20 @@ class Session:
                     obj.verify(value)
                     event["exact_content"] = True
             return status, value
-        except Stop as error:
-            event["failure"] = str(error)
+        except (Exception, KeyboardInterrupt) as error:
+            event["failure"] = failure_reason(error)
             raise
         finally:
+            event.setdefault("attempted", False)
             event["duration_seconds"] = round(self.budget.clock() - started, 3)
+            self.checkpoint(
+                {
+                    "record": "request_outcome",
+                    "index": index,
+                    "event": event,
+                    "budget": dict(self.budget.counts),
+                }
+            )
 
     def main(self, actor):
         _, main = self.request("GET", self.main_route, actor)
@@ -903,9 +962,7 @@ class Session:
             payload={"repository_ids": [REPOSITORY["id"]], "permissions": PERMISSIONS},
         )
         need(
-            "writer" in self.secrets
-            and self.secrets["writer"] != self.secrets["observer"]
-            and matches(value, {"permissions": PERMISSIONS}),
+            "writer" in self.secrets and matches(value, {"permissions": PERMISSIONS}),
             "mint_scope_mismatch",
         )
         expires = value.get("expires_at")
@@ -981,8 +1038,10 @@ class Session:
                 ):
                     delay = max(0, started + offset - self.budget.clock())
                     need(delay < self.budget.remaining("read"), "deadline_exhausted")
-                    if delay:
-                        self.sleep(delay)
+                    while delay > 0:
+                        need(not self.interrupted, "interrupted")
+                        self.sleep(min(delay, 1))
+                        delay = started + offset - self.budget.clock()
                     if self.observe(obj, channel) == 200:
                         del missing[channel]
                 if not missing:
@@ -1080,76 +1139,97 @@ class Session:
                 "reason": reason,
             }
 
+    def record_stop(self, reason):
+        self.failure(reason)
+        self.report["stop"] = {
+            "trial": self.trial,
+            "stage": self.stage,
+            "reason": reason,
+        }
+        self.checkpoint({"record": "session_stop", **self.report["stop"]})
+
     def run(self, jwt, observer):
         self.secrets = {"app": jwt, "observer": observer}
         try:
+            self.checkpoint(
+                {
+                    "record": "session_start",
+                    **{k: v for k, v in self.report.items() if k != "events"},
+                }
+            )
             self.preflight()
             for trial, objects in self.trials.items():
                 self.trial = trial
                 try:
                     result = self.trial_objects(objects)
-                except Stop:
-                    self.report["trials"][self.trial] = "stopped"
+                except (Exception, KeyboardInterrupt):
+                    self.report["trials"][trial] = "stopped"
                     raise
-                self.report["trials"][self.trial] = result
+                self.report["trials"][trial] = result
+                self.checkpoint(
+                    {"record": "trial_outcome", "trial": trial, "result": result}
+                )
                 if result != "immediate_visibility":
                     self.failure(result)
             self.trial = None
             self.optional()
-        except Stop as error:
-            self.failure(str(error))
-            self.report["stop"] = {
-                "trial": self.trial,
-                "stage": self.stage,
-                "reason": str(error),
-            }
-        except (KeyboardInterrupt, OSError, ValueError, RecursionError) as error:
-            reason = (
-                "interrupted"
-                if isinstance(error, KeyboardInterrupt)
-                else "local_failure"
-            )
-            self.failure(reason)
-            self.report["stop"] = {
-                "trial": self.trial,
-                "stage": self.stage,
-                "reason": reason,
-            }
+        except (Exception, KeyboardInterrupt) as error:
+            self.record_stop(failure_reason(error))
         finally:
             self.trial = None
+            self.stage = "revoke"
+            if self.interrupted and "stop" not in self.report:
+                self.record_stop("interrupted")
+            if "writer" in self.secrets:
+                try:
+                    self.request("DELETE", REVOKE, "writer", statuses=(204,))
+                    self.report["revocation"] = "confirmed"
+                except (Exception, KeyboardInterrupt) as error:
+                    self.report["revocation"] = "uncertain"
+                    self.report["cleanup_failure"] = failure_reason(error)
+                    self.failure("revocation_uncertain")
+            elif self.mint_started:
+                self.report["revocation"] = "uncertain_no_token"
+                self.report["cleanup_failure"] = "no_safe_writer_token"
+                self.failure("mint_outcome_uncertain")
+            self.checkpoint(
+                {
+                    "record": "cleanup_outcome",
+                    "revocation": self.report["revocation"],
+                    "failure": self.report.get("cleanup_failure"),
+                }
+            )
             try:
-                if "writer" in self.secrets:
-                    self.stage = "revoke"
-                    try:
-                        self.request("DELETE", REVOKE, "writer", statuses=(204,))
-                        self.report["revocation"] = "confirmed"
-                    except (Stop, KeyboardInterrupt):
-                        self.report["revocation"] = "uncertain"
-                        self.failure("revocation_uncertain")
-                elif self.mint_started:
-                    self.report["revocation"] = "uncertain_no_token"
-                    self.failure("mint_outcome_uncertain")
                 if (
                     "stop" not in self.report
                     and self.report["revocation"] == "confirmed"
                 ):
                     self.stage = "final_main"
-                    try:
-                        self.main("observer")
-                        self.report["final_main"] = "verified"
-                        if not self.allow_ref:
-                            self.stage = "final_inventory"
-                            self.absent_inventory("observer")
-                            self.report["final_inventory"] = "absent"
-                    except (Stop, KeyboardInterrupt):
-                        self.report[self.stage] = "uncertain"
-                        self.failure(self.stage + "_uncertain")
+                    self.main("observer")
+                    self.report["final_main"] = "verified"
+                    if not self.allow_ref:
+                        self.stage = "final_inventory"
+                        self.absent_inventory("observer")
+                        self.report["final_inventory"] = "absent"
+            except (Exception, KeyboardInterrupt) as error:
+                self.report[self.stage] = "uncertain"
+                self.record_stop(failure_reason(error))
             finally:
                 self.secrets.clear()
+                if self.interrupted and "stop" not in self.report:
+                    self.record_stop("interrupted")
                 self.report["budget"] = dict(self.budget.counts)
                 self.report["elapsed_seconds"] = round(
                     self.budget.clock() - self.budget.start, 3
                 )
+                self.checkpoint(
+                    {
+                        "record": "session_end",
+                        **{k: v for k, v in self.report.items() if k != "events"},
+                    }
+                )
+                if "evidence_failure" in self.report:
+                    self.failure("journal_write_failed")
         return self.report
 
 
@@ -1169,6 +1249,10 @@ def summary(report):
         )
     if report.get("stop"):
         lines.append("Global stop: " + report["stop"]["reason"])
+    if report.get("cleanup_failure"):
+        lines.append("Cleanup failure: " + report["cleanup_failure"])
+    if report.get("evidence_failure"):
+        lines.append("Evidence failure: " + report["evidence_failure"])
     if report["revocation"].startswith("uncertain"):
         lines.append(
             "Operator action required: investigate issuance and revoke access."
@@ -1190,6 +1274,14 @@ def preserve(stream, data):
     stream.write(data)
     stream.flush()
     os.fsync(stream.fileno())
+
+
+def sync_directory(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
 
 
 def main():
@@ -1238,11 +1330,15 @@ def main():
         with (
             exclusive(args.evidence_dir / "report.json") as report_file,
             exclusive(args.evidence_dir / "summary.txt") as summary_file,
+            exclusive(args.evidence_dir / "progress.jsonl") as journal,
         ):
             # Burn the label across evidence directories.
             marker = args.writer_jwt.parent / ("spent-" + args.label)
             with exclusive(marker) as spent:
                 preserve(spent, (digest(encode(approval)) + "\n").encode())
+            sync_directory(marker.parent)
+            sync_directory(args.evidence_dir)
+            sync_directory(args.evidence_dir.parent)
             # Recheck freshness immediately before starting the bounded session.
             checked_approval(approval, evidence, manifest, int(time.time()))
             session = Session(
@@ -1252,14 +1348,21 @@ def main():
                 evidence,
                 allow_ref=approval["ref"],
                 allow_draft=approval["draft"],
+                journal=journal,
             )
-            report = session.run(jwt, observer)
-            preserve(report_file, encode(report) + b"\n")
-            preserve(summary_file, summary(report).encode())
+            signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+            previous = {sig: signal.signal(sig, session.interrupt) for sig in signals}
+            try:
+                report = session.run(jwt, observer)
+                preserve(report_file, encode(report) + b"\n")
+                preserve(summary_file, summary(report).encode())
+            finally:
+                for sig, handler in previous.items():
+                    signal.signal(sig, handler)
         print(summary(report), end="")
         return int(report["failure"] is not None)
     except Stop as error:
-        parser.exit(2, f"STD-04 stopped: {error}\n")
+        parser.exit(2, f"STD-04 stopped: {error.code}\n")
     except (OSError, ValueError, RecursionError):
         parser.exit(2, "STD-04 stopped: local input or evidence I/O failed\n")
 

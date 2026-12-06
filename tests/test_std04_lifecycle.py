@@ -516,3 +516,178 @@ def test_restrictive_evidence_files(tmp_path):
     assert path.read_bytes() == b"{}\n"
     with pytest.raises(FileExistsError):
         lab.exclusive(path)
+
+
+@pytest.mark.parametrize("credential", ["observer", "jwt"])
+def test_mint_must_not_reuse_another_authentication_context(credential):
+    f = Fixture()
+
+    def wire(method, route, body, secret, timeout, event):
+        assert route != lab.REVOKE
+        status, value = f.wire(method, route, body, secret, timeout, event)
+        if route == lab.MINT:
+            value["token"] = getattr(f, credential)
+        return status, value
+
+    f.session.wire = wire
+    report = f.run()
+    assert report["failure"]["reason"] == "mint_scope_mismatch"
+    assert report["cleanup_failure"] == "no_safe_writer_token"
+    assert report["revocation"] == "uncertain_no_token"
+    assert report["budget"]["object"] == report["budget"]["revoke"] == 0
+
+
+@pytest.mark.parametrize("cleanup_raises", [False, True])
+def test_unexpected_readback_failure_preserves_evidence(tmp_path, cleanup_raises):
+    f = Fixture()
+    path = tmp_path / "progress.jsonl"
+
+    def journal():
+        return [json.loads(line) for line in path.read_bytes().splitlines()]
+
+    def wire(method, route, body, secret, timeout, event):
+        # The intent is readable from disk before any side effect is attempted.
+        records = journal()
+        assert records[-1]["record"] == "request_intent"
+        assert records[-1]["event"]["route"] == route
+        if event["stage"] == "immediate":
+            raise RuntimeError(f.observer)
+        if route == lab.REVOKE:
+            assert records[-2]["record"] == "session_stop"
+            assert records[-2]["reason"] == "unexpected_exception"
+            if cleanup_raises:
+                raise RuntimeError(f.writer)
+        return f.wire(method, route, body, secret, timeout, event)
+
+    f.session.wire = wire
+    with lab.exclusive(path) as output:
+        f.session.journal = output
+        report = f.run()
+    records = journal()
+    assert records[-1]["record"] == "session_end"
+    assert report["failure"] == {
+        "trial": "A",
+        "stage": "immediate",
+        "reason": "unexpected_exception",
+    }
+    assert report["revocation"] == ("uncertain" if cleanup_raises else "confirmed")
+    assert report.get("cleanup_failure") == (
+        "unexpected_exception" if cleanup_raises else None
+    )
+    assert report["budget"]["object"] == report["budget"]["revoke"] == 1
+    assert any(
+        line["event"].get("status") == 201
+        for line in records
+        if line["record"] == "request_outcome"
+    )
+    for secret in (f.writer, f.observer, f.jwt):
+        assert secret not in json.dumps(report)
+        assert secret.encode() not in path.read_bytes()
+
+
+def test_keyboard_interrupt_during_revoke_is_uncertain():
+    f = Fixture()
+
+    def wire(method, route, body, secret, timeout, event):
+        if route == lab.REVOKE:
+            raise KeyboardInterrupt
+        return f.wire(method, route, body, secret, timeout, event)
+
+    f.session.wire = wire
+    report = f.run()
+    assert report["revocation"] == "uncertain"
+    assert report["cleanup_failure"] == "interrupted"
+    assert report["budget"]["revoke"] == 1
+
+
+def test_cli_persists_report_on_sigterm_during_mint(monkeypatch, tmp_path):
+    f = Fixture()
+    directory = tmp_path / "evidence"
+    credentials = tmp_path / "lab"
+    credentials.mkdir()
+
+    def wire(method, route, body, secret, timeout, event):
+        if route == lab.MINT:
+            lab.signal.raise_signal(lab.signal.SIGTERM)
+        return f.wire(method, route, body, secret, timeout, event)
+
+    f.session.wire = wire
+    monkeypatch.setattr(lab, "SEED", f.seed["commit"])
+    monkeypatch.setattr(lab, "SEED_TREE", f.seed["tree"])
+    monkeypatch.setattr(
+        lab,
+        "load",
+        lambda path: {
+            "seed": f.seed,
+            "evidence": {"observer_id": 42},
+            "approval": {"ref": False, "draft": False},
+        }[path.name],
+    )
+    monkeypatch.setattr(lab, "checked_approval", lambda *_args: "8.8.8.8")
+    monkeypatch.setattr(
+        lab,
+        "credential",
+        lambda _path, name: {
+            "writer.jwt": f.jwt,
+            "observer.token": f.observer,
+        }[name],
+    )
+    monkeypatch.setattr(lab, "HTTPS", lambda _peer: wire)
+
+    def session(*_args, journal, **_kwargs):
+        f.session.journal = journal
+        return f.session
+
+    monkeypatch.setattr(lab, "Session", session)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            str(SCRIPT),
+            "live",
+            "--seed",
+            "seed",
+            "--approval",
+            "approval",
+            "--operator-evidence",
+            "evidence",
+            "--evidence-dir",
+            str(directory),
+            "--writer-jwt",
+            str(credentials / "writer.jwt"),
+            "--observer-token",
+            str(credentials / "observer.token"),
+        ],
+    )
+    previous = lab.signal.getsignal(lab.signal.SIGTERM)
+    assert lab.main() == 1
+    assert lab.signal.getsignal(lab.signal.SIGTERM) == previous
+    report = json.loads((directory / "report.json").read_bytes())
+    assert report["failure"]["reason"] == "interrupted"
+    assert report["revocation"] == "confirmed"
+    assert report["budget"]["object"] == 0
+    assert report["budget"]["mint"] == report["budget"]["revoke"] == 1
+    assert "interrupted" in (directory / "summary.txt").read_text()
+    assert (directory / "progress.jsonl").stat().st_mode & 0o777 == 0o600
+
+
+def test_failed_journal_blocks_new_effects_but_allows_one_revoke(tmp_path):
+    f = Fixture()
+    with lab.exclusive(tmp_path / "progress.jsonl") as stream:
+
+        def wire(method, route, body, secret, timeout, event):
+            if route == lab.MINT:
+                stream.close()
+            return f.wire(method, route, body, secret, timeout, event)
+
+        f.session.wire = wire
+        f.session.journal = stream
+        report = f.run()
+    assert (
+        report["evidence_failure"]
+        == report["failure"]["reason"]
+        == "journal_write_failed"
+    )
+    assert report["revocation"] == "confirmed"
+    assert report["budget"]["object"] == 0
+    assert report["budget"]["revoke"] == 1

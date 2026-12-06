@@ -258,19 +258,36 @@ A spent exchange is never retried. There is no HTTP fallback, redirect,
 pagination, proxy use or observer write.
 
 The runner creates a private report directory and exclusive mode
-`0600` files. `report.json` includes route, role, time, status, bounded
-transport metadata, expected SHA, request hash, returned SHA where safe,
-verification outcome, stage, budget and revocation result. `summary.txt`
-records the first failure and cleanup status. Only sanitized evidence
-belongs in the review bundle. Compare the report and summary, hash them
-and retain them with the approval, plan and snapshot. Never upload
+`0600` files. `progress.jsonl` is an append-only journal that synchronizes
+each record to disk. A request intent precedes each exchange, including
+mint, object creation, optional mutations and revocation. An outcome
+records the status, verification result or sanitized failure and budget.
+Match intents and outcomes by index. An intent without an outcome means
+the exchange may have been attempted. Preserve it for operator review.
+
+`report.json` collects the request outcomes, trial results, original
+failure and any separate cleanup failure. `summary.txt` summarizes the
+same result. Exception evidence uses fixed reason codes. SIGINT, SIGTERM
+and SIGHUP stop normal work at a safe checkpoint, allowing an in-flight
+bounded exchange to finish and a recovered, distinct writer token to be
+revoked once. If a journal write fails, the runner stops normal exchanges
+and still attempts allowed revocation within the original limits.
+
+SIGKILL and power loss can prevent revocation and final output. Filesystem
+or storage failure can delay or prevent durable writes. When a final
+report is missing or incomplete, retain all complete journal records,
+including unmatched intents, and independently verify cleanup and remote
+state. Hash the journal, report and summary for local review. Never upload
 diagnostic evidence or credential material to the public repository.
 
 ## 7. Confirm revocation and final state, then approve cleanup separately
 
-Only a verified HTTP 204 confirms revocation. A failed, interrupted or
-ambiguous revoke, or an ambiguous mint with no recoverable token, requires
-operator intervention. Preserve the original failure and correlation
+Only a verified HTTP 204 confirms revocation. A mint response that
+repeats the App JWT or observer token never supplies a writer credential.
+A distinct, recoverable writer token remains eligible for revocation if
+later scope validation fails. A failed or ambiguous revoke, or an
+ambiguous mint with no safe recoverable token, requires operator
+intervention. Preserve the original failure and correlation
 data. Independently investigate outstanding access through the laboratory
 App's administrative controls and verify the resulting authorization state.
 Do not rerun or treat expiry as confirmed revocation. Remove the local
