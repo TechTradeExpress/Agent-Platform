@@ -513,3 +513,144 @@ dispositions leave the original UNKNOWN effect intact and consume the
 historical job permanently. The present disposition establishes exact
 visibility of one tree at observation time. It does not establish
 publication of the candidate graph or a successful historical transaction.
+
+## STD-05 offline R5 post-publication recovery
+
+Issue #244 defines a single Standard disposition, `COMPLETE_RECONCILED`, for
+abandoning further effects on R5 and reserving the existing Draft #243 as the
+terminal publication. The command keeps all 36 historical records, including
+`DRAFT UNKNOWN`. It appends one record with the reviewed PR number and
+database ID, the verified graph barrier digest and the approved evidence
+digests. It does not record historical automatic confirmation.
+
+The REST issue representation of PR #243 reported null App attribution.
+The historical dereference is a strongly supported explanation for the
+stop. The retained evidence provides no exception trace. The separately
+authenticated organization Audit Log reports a creation action from a GitHub
+App server-to-server token. The normalized audit event is an operator
+attestation. It is not a cryptographically authenticated GitHub response
+or proof of exact token bytes. Keep raw audit material private and exclude
+token hashes, credentials, and unrelated events from projections and review
+archives.
+
+### Version 1 evidence contract
+
+Review the exact R5 constants in
+`src/agent_platform/standard_r5_evidence.py` against Issue #244. Recovery
+requires the retained job, candidate and original result files byte-for-byte,
+and the exact 36-record journal including its pinned 21-record prefix.
+The versioned claim, mint pair, two ordered deferred tree effects, confirmed
+commit, graph barrier, ref pair, Draft intent and revoke pair must appear in
+the exact historical sequence. The two deferred Git tree OIDs must be in the
+validated candidate and in its traversal order. Independently recompute the
+complete recursive inventory and canonical tree bytes and match the pinned
+graph barrier. The original result must show Standard `UNKNOWN_NEEDS_HUMAN`.
+Historical inputs are approved by exact SHA256. Fresh evidence cannot replace
+a missing historical file.
+
+Encode new approval, audit and observation documents as UTF-8 compact JSON
+with sorted keys, no duplicate keys or nonfinite numbers, and exactly one
+terminal newline. Python's
+`json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)`
+plus a newline produces the required encoding. Hash the exact bytes.
+
+| Document | Exact fields and bounds |
+| --- | --- |
+| `audit.json` | Up to 4 KiB. Only `action`, `operation_type`, `timestamp`, `actor`, `actor_id`, `actor_is_bot`, `programmatic_access_type`, `user_agent`, `pull_request_id`, `pull_request_number`, `repo_id`, and `org_id`. Use the reviewed values. |
+| `observation.json` | Up to 6 MiB. Exactly `version` 1, `attestation`, `binding`, `observed_at`, `valid_until`, `remote`, `commit`, and `graph`. `binding` equals `bindings()` in the reviewed module. |
+| `approval.json` | Up to 4 KiB. Exactly the fields from `approved_fields()`, plus `audit_sha256`, `observation_sha256`, and integer Unix `expires`. `phase` is `COMPLETE_RECONCILED`. |
+| Existing retained inputs | `job.json` up to 16 KiB, `candidate.json` within the existing AP-WP/1 bound, `result.json` up to 4 KiB, and the prerecovery journal within its existing bound. |
+
+The attestation string is
+`operator_authenticated_rest_graphql_and_org_audit`. It represents the
+operator's evidence provenance checks. The `remote` keys and projections
+are specified exactly by `remote_projection()`. Verify the original
+authenticated observations before writing any projection:
+
+- Read the canonical repository, protected main, exact feature ref, and PR
+  detail. Verify the PR is open and Draft, with the reviewed database ID,
+  head ref and commit, base, repository, exact bot and closing body. Read the
+  REST issue representation for PR App attribution and record its observed
+  null. A changed attribution result needs renewed analysis.
+- Check the complete, exact-head all-state pull request listing for exactly
+  #243, preserving the pagination decision. Reject any continuation,
+  truncation, duplicate or incomplete response. Confirm the authenticated
+  App owner, ID, slug, installation scope, permissions and bot identity.
+- Observe reciprocal native GraphQL links from the PR and from open Issue
+  #232. Keep the singleton nodes and explicit pagination flags. Confirm
+  repository identity and reject GraphQL errors or missing data.
+- Include the exact Git commit GET response as `commit` and the complete
+  commit-addressed recursive tree GET response as `graph`. Reject
+  truncation. Preserve the observed SHA and each exact path, mode, type
+  and object ID. The verifier derives the inventory independently of the
+  journal and reconstructs the tree objects from the observed entries.
+
+Use fixed-origin TLS-verified authenticated read-only observation, bounded
+timeouts and bodies, and no redirect following. Read-only GraphQL queries
+are observations. Preserve raw provenance privately. Set `observed_at`
+to the start of fresh collection and `valid_until` at most 300 seconds
+later. The observation must follow the expired historical job. The fresh
+approval expires no later than the observation validity deadline and at
+most 300 seconds from admission. The historical REST creation timestamp
+20:30:32 UTC and Audit Log timestamp 20:30:33 UTC on 2026-12-06 are
+separate. They must fall within the retained job's bounded approval
+interval, derived from expiry and the existing 300-second maximum.
+Do not reset historical timestamps to obtain a fresh observation.
+
+### Copy-only rehearsal
+
+Use an isolated operator-controlled scratch directory with exact copies
+named `journal.jsonl`, `job.json`, `candidate.json`, `result.json`,
+`audit.json`, `observation.json`, and `approval.json`. Use the reviewed
+source and trusted Python. The following example computes a prospective
+terminal digest and checks replay without writing the copy or using the
+production command.
+
+```sh
+PYTHONPATH=/path/to/reviewed/source/src python3 - /path/to/scratch <<'PY'
+from pathlib import Path
+import sys
+import time
+from agent_platform import standard_publisher as s
+from agent_platform import worker_publish_artifact as a
+
+root = Path(sys.argv[1])
+raw = (root / "journal.jsonl").read_bytes()
+docs = {name: (root / (name + ".json")).read_bytes()
+        for name in ("job", "candidate", "result", "audit", "observation", "approval")}
+record = s.check_r5_recovery(raw, now=int(time.time()), **docs)
+previous = a.digest(raw.splitlines()[-1])
+expected = raw + a.encoded({"previous": previous, "record": record}) + b"\n"
+s.terminal_history(expected)
+print(a.digest(expected))
+PY
+```
+
+### Separately gated production recovery
+
+Deployment and actual R5 reconciliation require separate authorization.
+Under that authorization only, an administrator provisions the reviewed
+Standard source, including `standard_r5_evidence.py`, and the six approved
+input files under the fixed root-owned
+`/etc/ap-standard-publisher/r5-recovery/` directory. Preserve the existing
+safe file rules. Obtain and verify the exact production journal backup
+independently. Rehearse on an exact copy and recheck all evidence,
+authority and time windows just before invoking the Standard command with
+`--reconcile-r5` as its existing restricted publisher account.
+
+The command acquires the existing journal lock and validates the exact
+pending snapshot. It simulates and validates the resulting terminal history
+before attempting the append. It rereads the approval and checks freshness
+and journal continuity immediately before append. After fsync it verifies
+the entire original prefix, single new record, terminal replay, spent
+identity and resulting digest. The operator verifies the same digest and
+that #243 remains Draft and #232 remains open. Any diverging or interrupted
+outcome requires independent review. There is no automatic repair or retry.
+
+Terminal replay reserves the job, Issue and ref without reusing expired
+approval or calling GitHub. Replay checks structural consistency relative
+to the externally pinned journal digest and trusted operator records.
+The terminal record keeps approval and evidence digests rather than
+private evidence bytes. Automatic live acceptance via a different
+attribution mechanism requires a separate contract. This change has no
+authority to run recovery, resume publication, prepare R6, deploy, or merge.

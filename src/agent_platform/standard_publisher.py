@@ -14,12 +14,14 @@ from pathlib import Path
 
 from cryptography.hazmat.primitives import serialization
 
+from . import standard_r5_evidence as r5
 from . import worker_publish_artifact as art
 from . import worker_publisher as pub
 from .worker_publish_io import HTTPS, Journal, read_file
 from .worker_publish_signer import jwt_for
 
 ROOT = Path("/etc/ap-standard-publisher")
+R5_RECOVERY = ROOT / "r5-recovery"
 JOB = ROOT / "job.json"
 ARTIFACT = ROOT / "candidate.json"
 KEY = ROOT / "private" / "worker01.pem"
@@ -152,6 +154,7 @@ def trusted_process():
     for name in (
         "__init__",
         "standard_publisher",
+        "standard_r5_evidence",
         "worker_publisher",
         "worker_publish_artifact",
         "worker_publish_io",
@@ -227,6 +230,30 @@ class StandardJournal(Journal):
             **result,
             "next_journal_sha256": art.digest(actual),
         }
+
+    def reconcile_r5(self, inputs, authorize):
+        snapshot = os.pread(self.fd, self.size + 1, 0)
+        record = check_r5_recovery(snapshot, **inputs, now=int(time.time()))
+        expected = (
+            snapshot + art.encoded({"previous": self.head, "record": record}) + b"\n"
+        )
+        terminal_history(expected)
+        authorize()
+        now = int(time.time())
+        pins = r5.approval_pins(inputs["approval"], now)
+        r5.check_observation_window(art.decode(inputs["observation"]), pins, now)
+        art.need(os.pread(self.fd, self.size + 1, 0) == snapshot)
+        art.need(len(self.events) < EVENT_LIMIT)
+        self.append(record)
+        actual = os.pread(self.fd, self.size + 1, 0)
+        art.need(actual == expected)
+        seen, refs, issues = terminal_history(actual)
+        art.need(
+            record["job"] in seen
+            and record["ref"] in refs
+            and record["issue"] in issues
+        )
+        return {"status": r5.PHASE, **record, "next_journal_sha256": art.digest(actual)}
 
 
 JOURNAL_LIMIT = 4 * 1024 * 1024
@@ -496,6 +523,10 @@ def terminal_history(raw, *, pending=None):
                 and terminal["journal_sha256"] == attempt[-1][1]
                 and records[:-1] == pre_ref_records(claim, terminal["oid"])
             )
+        elif terminal.get("phase") == r5.PHASE:
+            verify_r5_terminal(attempt)
+            refs.add(claim["ref"])
+            issues.add(claim["issue"])
         elif terminal.get("phase") == "COMPLETE":
             validate_complete(records, binding)
             refs.add(claim["ref"])
@@ -569,6 +600,127 @@ def verify_abandoned_history(raw, record):
         and record["ref"] not in refs
         and TREE_R4["issue"] not in issues
     )
+
+
+def r5_claim():
+    pins = r5.R5
+    return graph_claim(
+        {
+            "id": pins["job"],
+            "ref": pins["ref"],
+            "issue": pins["issue"],
+            "head": pins["head"],
+            "tree": pins["tree"],
+            "artifact_sha256": pins["candidate_sha256"],
+        }
+    )
+
+
+def verify_r5_suffix(records):
+    pins = r5.R5
+    claim = r5_claim()
+    binding = validate_claim(claim)
+    art.need(len(records) == 15)
+    deferred = [records[index].get("oid") for index in (4, 6)]
+    art.need(all(art.sha(oid) for oid in deferred) and len(set(deferred)) == 2)
+    art.need(pins["head"] not in deferred)
+    job = pins["job"]
+
+    def intent(operation, target):
+        return effect_record(job, "UNKNOWN", operation, art.encoded(target))
+
+    object_pairs = [
+        record
+        for ordinal, oid in enumerate(deferred)
+        for record in (
+            intent("object", oid),
+            deferred_record(job, binding, oid, ordinal),
+        )
+    ]
+    barrier = graph_record(job, binding, deferred, pins["inventory_sha256"])
+    expected = [
+        claim,
+        *mint_records(job),
+        *object_pairs,
+        intent("object", pins["head"]),
+        effect_record(job, "CONFIRMED", "object", bytes.fromhex(pins["head"])),
+        barrier,
+        intent("ref", pins["ref"]),
+        effect_record(job, "CONFIRMED", "ref", bytes.fromhex(pins["head"])),
+        intent("draft", pins["head"]),
+        *revoke_records(job),
+    ]
+    art.need(r5.same(records, expected))
+    return deferred, art.digest(art.encoded(barrier))
+
+
+def verify_r5_terminal(attempt):
+    terminal, prior_digest = attempt[-1]
+    expected = r5.approved_fields()
+    art.need(
+        attempt[0][1] == r5.R5["prefix_sha256"]
+        and prior_digest == r5.R5["journal_sha256"]
+        and set(terminal)
+        == expected.keys() | r5.DIGESTS | {"approval_sha256", "barrier_sha256"}
+        and r5.same({key: terminal[key] for key in expected}, expected)
+        and all(is_digest(terminal[key]) for key in r5.DIGESTS | {"approval_sha256"})
+    )
+    _, barrier_digest = verify_r5_suffix([record for record, _ in attempt[:-1]])
+    art.need(terminal["barrier_sha256"] == barrier_digest)
+
+
+def check_r5_recovery(
+    journal, *, job, candidate, result, audit, observation, approval, now
+):
+    """Validate copied inputs offline and return the exact terminal record."""
+    pins = r5.approval_pins(approval, now)
+    for name, raw, limit in (
+        ("job", job, 16384),
+        ("candidate", candidate, art.MAX_WIRE),
+        ("result", result, r5.RESULT_LIMIT),
+        ("journal", journal, JOURNAL_LIMIT),
+        ("audit", audit, r5.AUDIT_LIMIT),
+        ("observation", observation, r5.OBSERVATION_LIMIT),
+    ):
+        art.need(type(raw) is bytes and 0 < len(raw) <= limit)
+        art.need(art.digest(raw) == pins[name + "_sha256"])
+    retained = art.decode(job)
+    art.need(
+        type(retained) is dict
+        and type(retained.get("expires")) is int
+        and 1 < retained["expires"] <= now
+    )
+    job = validate_job(retained, retained["expires"] - 1)
+    r5.verify_job(job)
+    historical = art.decode(result)
+    art.need(
+        type(historical) is dict
+        and historical.get("contract") == CONTRACT
+        and historical.get("status") == "UNKNOWN_NEEDS_HUMAN"
+    )
+    observed = r5.verify_observations(observation, pins, now)
+    r5.verify_audit(audit, job, observed["observed_at"])
+
+    records = [record for record, _ in journal_events(journal)]
+    art.need(len(records) == 36)
+    suffix = records[21:]
+    deferred, barrier_digest = verify_r5_suffix(suffix)
+    terminal_history(journal, pending=([suffix], pins["prefix_sha256"]))
+
+    objects, order, _, _ = art.validate(
+        candidate, job["head"], job["tree"], job["base"]
+    )
+    art.need(all(oid in objects and objects[oid][0] == "tree" for oid in deferred))
+    art.need([oid for oid in order if oid in deferred] == deferred)
+    client = StandardClient(job, objects, None)
+    client.check_readback(job["head"], observed["commit"], pub.FailureStage.READBACK)
+    expected, trees = graph_inventory(objects, job["tree"])
+    inventory = verify_graph(observed["graph"], job["head"], objects, expected, trees)
+    art.need(inventory == pins["inventory_sha256"])
+    return {key: value for key, value in pins.items() if key != "expires"} | {
+        "approval_sha256": art.digest(approval),
+        "barrier_sha256": barrier_digest,
+    }
 
 
 def graph_inventory(objects, root):
@@ -1202,10 +1354,38 @@ def main(argv=None):
         action="store_true",
         help="Append the operator-approved disposition for the final pre-ref failure",
     )
+    action.add_argument(
+        "--reconcile-r5",
+        action="store_true",
+        help="Append the separately approved offline disposition for the pinned R5",
+    )
     args = parser.parse_args(argv)
     journal = None
     start = None
     try:
+        if args.reconcile_r5:
+            trusted_process()
+            approval_path = str(R5_RECOVERY / "approval.json")
+            approval = read_file(approval_path, 0, r5.APPROVAL_LIMIT)
+            pins = r5.approval_pins(approval, int(time.time()))
+            journal = StandardJournal(JOURNAL, pins["journal_sha256"])
+            start = len(journal.events)
+
+            def authorize_r5():
+                art.need(read_file(approval_path, 0, r5.APPROVAL_LIMIT) == approval)
+
+            inputs = {"approval": approval}
+            for name, limit in (
+                ("job", 16384),
+                ("candidate", art.MAX_WIRE),
+                ("result", r5.RESULT_LIMIT),
+                ("audit", r5.AUDIT_LIMIT),
+                ("observation", r5.OBSERVATION_LIMIT),
+            ):
+                inputs[name] = read_file(str(R5_RECOVERY / (name + ".json")), 0, limit)
+            result = journal.reconcile_r5(inputs, authorize_r5)
+            print(art.encoded({**result, "contract": CONTRACT}).decode())
+            return 0
         if args.reconcile_pre_ref:
             trusted_process()
             approval = read_file(str(RECONCILIATION), 0, 2048)
