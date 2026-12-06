@@ -471,8 +471,7 @@ def test_standard_accepted_object_post_then_blocking_readback(
     client.mint = mint
     client.workflows = workflows
     records = []
-    claim = {key: job[key] for key in ("ref", "issue", "head")}
-    claim.update(phase="CLAIM", job=job["id"])
+    claim = standard.graph_claim(job)
     journal = SimpleNamespace(
         claim=lambda job: records.append(claim), append=records.append
     )

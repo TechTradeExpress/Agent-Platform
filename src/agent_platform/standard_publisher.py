@@ -28,6 +28,8 @@ ABORTED = "ABORTED_RECONCILED"
 PRE_REF_DISPOSITION = "PRE_REF_BLOB_PRESENT_REVOKED"
 DEFERRED_TREE = "DEFERRED_TREE"
 GRAPH_VERIFIED = "GRAPH_VERIFIED"
+GRAPH_CONTRACT_VERSION = 1
+CLAIM_FIELDS = {"phase", "job", "ref", "issue", "head"}
 RECONCILIATION_PINS = {"job_sha256", "journal_sha256", "observation_sha256"}
 JOURNAL = "/var/lib/ap-standard-publisher/journal"
 CONTRACT = "standard-worker01"
@@ -123,6 +125,10 @@ class StandardJournal(Journal):
         art.need(job["id"] not in seen)
         art.need(job["ref"] not in refs and job["issue"] not in issues)
 
+    def claim(self, job, *, signer=False):
+        self.admissible(job, signer=signer)
+        self.append(graph_claim(job))
+
     def reconcile(self, job, candidate, observation, pins, authorize):
         snapshot = os.pread(self.fd, self.size + 1, 0)
         art.need(art.digest(observation) == pins["observation_sha256"])
@@ -208,8 +214,14 @@ def journal_events(raw):
 
 def validate_claim(claim):
     issue, ref = claim.get("issue"), claim.get("ref")
+    versioned = "graph_version" in claim
+    fields = (
+        CLAIM_FIELDS | {"graph_version", "tree", "candidate_sha256"}
+        if versioned
+        else CLAIM_FIELDS
+    )
     art.need(
-        set(claim) == {"phase", "job", "ref", "issue", "head"}
+        set(claim) == fields
         and claim["phase"] == "CLAIM"
         and re.fullmatch(r"[a-f0-9]{32}", claim["job"])
         and type(issue) is int
@@ -221,6 +233,34 @@ def validate_claim(claim):
         )
         and art.sha(claim["head"])
     )
+
+    if versioned:
+        art.need(
+            type(claim["graph_version"]) is int
+            and claim["graph_version"] == GRAPH_CONTRACT_VERSION
+            and art.sha(claim["tree"])
+            and is_digest(claim["candidate_sha256"])
+        )
+        return {key: claim[key] for key in ("head", "tree", "candidate_sha256")}
+    return None
+
+
+def historical_claim(job):
+    return {
+        "phase": "CLAIM",
+        "job": job["id"],
+        "ref": job["ref"],
+        "issue": job["issue"],
+        "head": job["head"],
+    }
+
+
+def graph_claim(job):
+    return {
+        **historical_claim(job),
+        **graph_binding(job),
+        "graph_version": GRAPH_CONTRACT_VERSION,
+    }
 
 
 def graph_binding(job):
@@ -253,13 +293,14 @@ def graph_record(job_id, binding, deferred, inventory_digest):
     }
 
 
-def validate_complete(records):
+def validate_complete(records, binding):
     claim, terminal = records[0], records[-1]
     job_id, pr = claim["job"], terminal.get("pr")
     art.need(type(pr) is int and pr > 0)
-    expected_terminal = dict(claim, phase="COMPLETE", pr=pr)
-    if "graph_sha256" in terminal:
-        art.need(is_digest(terminal["graph_sha256"]))
+    expected_terminal = {key: claim[key] for key in CLAIM_FIELDS}
+    expected_terminal.update(phase="COMPLETE", pr=pr)
+    if binding is not None:
+        art.need(is_digest(terminal.get("graph_sha256")))
         expected_terminal["graph_sha256"] = terminal["graph_sha256"]
     art.need(terminal == expected_terminal)
     tail = [
@@ -279,17 +320,10 @@ def validate_complete(records):
         else None
     )
     deferred = []
-    binding = None
-    art.need((barrier is not None) == ("graph_sha256" in terminal))
+    art.need((barrier is not None) == (binding is not None))
     if barrier is not None:
-        binding = {
-            key: barrier.get(key) for key in ("head", "tree", "candidate_sha256")
-        }
         art.need(
-            binding["head"] == claim["head"]
-            and art.sha(binding["tree"])
-            and is_digest(binding["candidate_sha256"])
-            and is_digest(barrier.get("inventory_sha256"))
+            is_digest(barrier.get("inventory_sha256"))
             and terminal["graph_sha256"] == art.digest(art.encoded(barrier))
         )
     art.need(len(objects) % 2 == 0 and len(objects) // 2 <= art.MAX_OBJECTS)
@@ -358,7 +392,7 @@ def terminal_history(raw, *, pending=None):
         attempt = list(group)
         records = [record for record, _ in attempt]
         claim, terminal = records[0], records[-1]
-        validate_claim(claim)
+        binding = validate_claim(claim)
         art.need(job_id not in seen)
         seen.add(job_id)
         art.need(claim["ref"] not in refs and claim["issue"] not in issues)
@@ -373,16 +407,20 @@ def terminal_history(raw, *, pending=None):
                     for key in RECONCILIATION_PINS | {"candidate_sha256"}
                 )
                 and terminal["ref"] == claim["ref"]
+                and (
+                    binding is None
+                    or terminal["candidate_sha256"] == binding["candidate_sha256"]
+                )
                 and art.sha(terminal["oid"])
                 and terminal["journal_sha256"] == attempt[-1][1]
                 and records[:-1] == pre_ref_records(claim, terminal["oid"])
             )
         elif terminal.get("phase") == "COMPLETE":
-            validate_complete(records)
+            validate_complete(records, binding)
             refs.add(claim["ref"])
             issues.add(claim["issue"])
         else:
-            art.need(pending is not None and records == pending[0])
+            art.need(pending is not None and records in pending[0])
             art.need(attempt[0][1] == pending[1])
             art.need(next(groups, None) is None)
             return seen, refs, issues
@@ -689,16 +727,11 @@ def reconcile_pre_ref(
         and proof["object_status"] == 200
     )
 
-    claim = {
-        "phase": "CLAIM",
-        "job": job["id"],
-        "ref": job["ref"],
-        "issue": job["issue"],
-        "head": job["head"],
-    }
-    terminal_history(
-        journal, pending=(pre_ref_records(claim, oid), job["journal_sha256"])
-    )
+    exact_suffixes = [
+        pre_ref_records(claim, oid)
+        for claim in (historical_claim(job), graph_claim(job))
+    ]
+    terminal_history(journal, pending=(exact_suffixes, job["journal_sha256"]))
     pub.Client(job, objects, None).check_readback(oid, value, pub.FailureStage.READBACK)
     return {
         "disposition": PRE_REF_DISPOSITION,

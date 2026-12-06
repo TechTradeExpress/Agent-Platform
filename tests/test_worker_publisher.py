@@ -2681,13 +2681,14 @@ def test_standard_execute_uses_fixed_app_draft_transaction(
     wire = Wire(journal, job)
     monkeypatch.setattr(standard, "trusted_process", lambda: 1000)
     monkeypatch.setattr(standard.HTTPS, "homelab", lambda ip, **kwargs: wire)
+    claim = standard.StandardJournal.claim
     monkeypatch.setattr(
         standard,
         "StandardJournal",
         lambda path, pin: SimpleNamespace(
             **dict(events=journal.events),
             admissible=journal.admissible,
-            claim=journal.claim,
+            claim=lambda job: claim(journal, job),
             append=journal.append,
             close=lambda: None,
             poisoned=False,
@@ -2957,8 +2958,9 @@ def test_standard_execute_uses_fixed_app_draft_transaction(
             assert result["head"] == job["head"] and result["pr"] == wire.pr_number
 
 
+@pytest.mark.parametrize("historical", [False, True])
 def test_standard_reconciled_abort_admits_only_a_fresh_approved_transaction(
-    monkeypatch, capsys, tmp_path, standard_job
+    monkeypatch, capsys, tmp_path, standard_job, historical
 ):
     approval, candidate = standard_job
     approval.update(
@@ -2971,6 +2973,10 @@ def test_standard_reconciled_abort_admits_only_a_fresh_approved_transaction(
     monkeypatch.setattr(io, "read_file", lambda *args, **kwargs: b"")
     monkeypatch.setattr(standard, "JOURNAL", str(path))
     journal = standard.StandardJournal(str(path), a.digest(b""))
+    if historical:
+        monkeypatch.setattr(
+            journal, "claim", lambda job: io.Journal.claim(journal, job)
+        )
     objects, order, inventory, _ = a.validate(
         candidate, old["head"], old["tree"], old["base"]
     )

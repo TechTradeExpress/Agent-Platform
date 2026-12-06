@@ -271,25 +271,33 @@ append and fsync, locked store, job ID, and operator-pinned journal digest.
 
 | Record | Exact meaning |
 | --- | --- |
+| Versioned `CLAIM` | Before mint intent, binds `job`, `ref`, `issue`, `head`, root `tree`, and `candidate_sha256` to integer `graph_version: 1`. The claim selects the graph verification contract. |
 | Object `UNKNOWN` | Existing durable intent, immediately before the single object POST. Its digest is SHA256 of the canonical JSON string containing the expected OID. |
 | Object `CONFIRMED` | Existing exact direct verification after creation. Its digest is SHA256 of the binary Git OID. |
 | `DEFERRED_TREE` | Immediately follows and binds to the matching object `UNKNOWN`. Fields include `job`, `head`, root `tree`, `candidate_sha256`, `oid`, the zero-based object mutation `ordinal`, `post_status: 201` and `readback_status: 404`. This is acceptance evidence only and does not satisfy the pre-ref verification barrier. |
 | `GRAPH_VERIFIED` | Follows all object effects and exact commit verification, immediately before ref intent. It binds `job`, `head`, root `tree`, and `candidate_sha256`. `deferred_sha256` hashes the canonical JSON array of deferred OIDs in effect order. `inventory_sha256` hashes the canonical JSON array of exact recursive entries sorted by full path. The barrier resolves all deferred trees together. |
 | `COMPLETE` | The existing terminal fields plus `graph_sha256`, which hashes the canonical barrier record. Ref, Draft, and revocation intent and confirmation remain mandatory. |
 
-Replay validates exact record shapes, order, digests, and matching
-candidate bindings. Deferred OIDs must match unique object intents at their
-recorded ordinals. If the commit was created, its verified object effect
-must be the last object effect. A graph-bound completion requires exactly
-one matching barrier in the pre-ref position. The journal's operator-pinned
-digest remains the trust anchor. The journal records attest to verified
-observations made by the runner. They do not contain the remote response
-bytes or the full candidate graph for an independent re-verification.
+Replay selects the completion rules from the initial claim. Version 1
+requires a single matching barrier in the pre-ref position and its exact
+digest at completion, including when the deferred OID array is empty.
+Each deferred record and the barrier must match the candidate binding in
+the claim. Deferred OIDs must match unique object intents at their recorded
+ordinals. If the commit was created, its verified effect must be the last
+object effect. Unsupported versions, malformed claims, and legacy
+completions under a versioned claim are rejected.
+
+The externally pinned journal digest remains the integrity trust anchor.
+Replay validates structural consistency and relies on the runner's recorded
+observations. The records do not contain the remote response bytes or full
+candidate graph for independent re-verification. Replay offers no
+cryptographic protection against arbitrary replacement of both the complete
+history and its trusted digest.
 
 | History or failure | Admission and evidence |
 | --- | --- |
-| Valid historical `COMPLETE` with ordinary object pairs | Accepted in its original format. Its spent job, Issue, and ref constraints still apply. |
-| Valid historical `PRE_REF_BLOB_PRESENT_REVOKED` | Accepted under the existing exact suffix and proof rules. Its job ID remains spent. |
+| Valid historical `COMPLETE` with ordinary object pairs | Accepted with its original unversioned claim. Its spent job, Issue, and ref constraints still apply. |
+| Valid historical `PRE_REF_BLOB_PRESENT_REVOKED` | Accepted under the existing exact suffix and proof rules. A versioned claim uses those same rules with its candidate binding checked. The job ID remains spent. |
 | Historical R4 tree suffix | Remains blocked. A new deferred record cannot be inferred from its historical object intent or inserted into that history. |
 | Confirmed tree creation awaiting graph verification | Append and retain the deferred acceptance only. A stop here leaves the journal incomplete and ineligible for automatic admission or blob reconciliation. |
 | Commit or graph verification fails | Stop before any ref or Draft intent. Preserve the existing records and attempt the existing journaled revocation when the token is available. |

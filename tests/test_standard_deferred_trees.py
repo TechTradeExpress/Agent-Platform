@@ -324,13 +324,14 @@ def test_historical_completed_and_r4_like_suffix(transaction, candidate):
     history = records(journal)
     assert history[-8]["phase"] == s.GRAPH_VERIFIED
     legacy = (
-        history[:-8]
+        [s.historical_claim(job)]
+        + history[1:-8]
         + history[-7:-1]
         + [{key: val for key, val in history[-1].items() if key != "graph_sha256"}]
     )
     assert s.terminal_history(chain(legacy))[0] == {job["id"]}
     pending_tree = next(oid for oid, (kind, _) in objects.items() if kind == "tree")
-    raw_journal = chain(s.pre_ref_records(history[0], pending_tree))
+    raw_journal = chain(s.pre_ref_records(s.historical_claim(job), pending_tree))
     with pytest.raises(a.Blocked):
         s.terminal_history(raw_journal)
 
@@ -495,3 +496,62 @@ def test_wire_interruption_stops_before_ref(transaction, stage):
     )
     assert wire.tip is wire.pr_number is None and not wire.token
     assert records(journal)[-2:] == s.revoke_records(job["id"])
+
+
+@pytest.mark.parametrize("defer", [False, True])
+def test_versioned_claim_requires_barrier_and_terminal_digest(transaction, defer):
+    job, _, _, journal, path, wire, _, route, run = transaction
+    if defer:
+        install_readback(wire, job, route)
+    run()
+    history = records(journal)
+    assert history[0] == s.graph_claim(job)
+    assert s.terminal_history(path.read_bytes())[0] == {job["id"]}
+    barrier = history[-8]
+    assert barrier["phase"] == s.GRAPH_VERIFIED
+    assert (barrier["deferred_sha256"] != a.digest(a.encoded([]))) is defer
+    legacy_terminal = {
+        key: value for key, value in history[-1].items() if key != "graph_sha256"
+    }
+    old_objects = [
+        s.effect_record(job["id"], "CONFIRMED", "object", bytes.fromhex(record["oid"]))
+        if record["phase"] == s.DEFERRED_TREE
+        else record
+        for record in history[:-8]
+    ]
+    for altered in (
+        history[:-8] + history[-7:],
+        history[:-1] + [legacy_terminal],
+        old_objects + history[-7:-1] + [legacy_terminal],
+        history[:-8] + [barrier] + history[-8:],
+    ):
+        with pytest.raises(a.Blocked):
+            s.terminal_history(chain(altered))
+
+
+@pytest.mark.parametrize("field", ["candidate_sha256", "tree"])
+def test_claim_rejects_consistently_rebound_later_records(transaction, field):
+    job, _, _, journal, _, wire, _, route, run = transaction
+    install_readback(wire, job, route)
+    run()
+    history = records(journal)
+    altered = [
+        record | {field: "3" * len(record[field])}
+        if record["phase"] in {s.DEFERRED_TREE, s.GRAPH_VERIFIED}
+        else record
+        for record in history
+    ]
+    altered[-1] |= {"graph_sha256": a.digest(a.encoded(altered[-8]))}
+    with pytest.raises(a.Blocked):
+        s.terminal_history(chain(altered))
+
+
+@pytest.mark.parametrize("version", [None, True, 1.0, "1", 0, 2])
+def test_claim_rejects_unsupported_or_malformed_version(transaction, version):
+    _, _, _, journal, _, _, _, _, run = transaction
+    run()
+    history = records(journal)
+    with pytest.raises(a.Blocked):
+        s.terminal_history(
+            chain([history[0] | {"graph_version": version}, *history[1:]])
+        )
