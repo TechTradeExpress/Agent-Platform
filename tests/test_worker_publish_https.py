@@ -392,3 +392,108 @@ def test_standard_revoke_bad_framing_keeps_token_and_does_not_retry(wire):
     assert exc.value.stage == pub.FailureStage.REVOKE
     assert (exc.value.status, exc.value.detail) == (204, "framing")
     assert client.token == "FIXTURE_TOKEN" and wire.requests == 1
+
+
+@pytest.mark.parametrize("kind", ["tree", "commit"])
+@pytest.mark.parametrize("revoke_status", [b"204 No Content", b"503 Unavailable"])
+def test_standard_accepted_object_post_then_readback_404(wire, kind, revoke_status):
+    import time
+
+    from agent_platform import standard_publisher as standard
+    from agent_platform import worker_publish_artifact as art
+    from agent_platform import worker_publisher as pub
+
+    blob_oid = art.oid("blob", b"synthetic object lifecycle\n")
+    tree = b"100644 fixture.md\x00" + bytes.fromhex(blob_oid)
+    tree_oid = art.oid("tree", tree)
+    parent = "a" * 40
+    identity = "Fixture <fixture@example.invalid> 1700000000 +0000"
+    commit = (
+        f"tree {tree_oid}\nparent {parent}\nauthor {identity}\n"
+        f"committer {identity}\n\nSynthetic object lifecycle\n"
+    ).encode()
+    head = art.oid("commit", commit)
+    oid, payload = (tree_oid, tree) if kind == "tree" else (head, commit)
+    collection = pub.ROOT + "/git/" + kind + "s"
+    resource = collection + "/" + oid
+    missing = (
+        b'HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n{"message":"Not Found"}'
+    )
+    wire.responses = iter(
+        [
+            missing,
+            b"HTTP/1.1 201 Created\r\nLocation: https://api.github.com"
+            + resource.encode()
+            + b"\r\nConnection: close\r\n\r\n"
+            + art.encoded({"sha": oid}),
+            missing,
+            b"HTTP/1.1 " + revoke_status + b"\r\nConnection: close\r\n\r\n",
+        ]
+    )
+    job = {
+        "id": "1" * 32,
+        "issue": 241,
+        "ref": "refs/heads/feature/issue-241-fixture",
+        "installation_id": 1,
+        "bot_login": "fixture[bot]",
+        "pr": None,
+        "head": head,
+        "expires": int(time.time()) + 60,
+    }
+    client = pub.Client(
+        job,
+        {oid: (kind, payload)},
+        transport.HTTPS.homelab(wire.peer[0], standard_creation=True),
+    )
+
+    def observe(tip):
+        assert tip is None
+
+    def mint():
+        client.token = "SYNTHETIC_TOKEN"
+        return b"token_issued"
+
+    def workflows(inventory):
+        assert inventory == []
+        client.known_objects = set()
+
+    client.app = lambda: None
+    client.observe = observe
+    client.mint = mint
+    client.workflows = workflows
+    records = []
+    claim = {key: job[key] for key in ("ref", "issue", "head")}
+    claim.update(phase="CLAIM", job=job["id"])
+    journal = SimpleNamespace(
+        claim=lambda job: records.append(claim), append=records.append
+    )
+
+    with pytest.raises(pub.PublicationFailure) as exc:
+        standard.publish(job, [oid], [], client, "SYNTHETIC_JWT", journal, lambda: None)
+    assert standard.diagnostic(exc.value) == {
+        "stage": "object_readback",
+        "reason": "unexpected_status",
+        "http_status": 404,
+        "operation": "object",
+        "kind": kind,
+        "oid": oid,
+    }
+    expected = standard.pre_ref_records(claim, oid)
+    if revoke_status == b"204 No Content":
+        assert records == expected
+        assert client.token is None and exc.value.__cause__ is None
+    else:
+        assert records == expected[:-1]
+        assert standard.diagnostic(exc.value.__cause__) == {
+            "stage": "token_revoke",
+            "reason": "unexpected_status",
+            "http_status": 503,
+            "operation": "revoke",
+        }
+    assert client.jwt is None
+    assert wire.routes == [
+        [b"GET", resource.encode()],
+        [b"POST", collection.encode()],
+        [b"GET", resource.encode()],
+        [b"DELETE", b"/installation/token"],
+    ]
