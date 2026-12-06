@@ -310,3 +310,93 @@ and PR before closing or deleting either, and read back the final state.
 The experiment has no object deletion operation and no cleanup path to
 production. If the results are inconclusive, retain the evidence and use
 the [decision matrix](standard-object-recovery-proposal.md).
+
+## 8. Phase B.2 on WSL
+
+Phase B.2 uses `tools/std04_reachability.py` and the existing laboratory only.
+The reviewed RP-02 run reported an exact Trial B tree creation followed by
+persistent 404 in every channel. Phase B.2 tests whether GitHub accepts that
+existing tree in one synthetic commit and whether its visibility changes
+before any ref exists. Separate operator approval is required for live
+execution. The sole dependency readback exception is the pinned Trial B tree.
+
+Use the same WSL isolation, independent administration checks, verified seed
+export, and dedicated credential handling from sections 1–3. Recheck effective
+protection and installation scope immediately before a proposed run. The seed
+commit and tree are pinned above. The seed tree contains one regular file,
+`README.md`, with mode `100644` and blob
+`24205e14d9a7ba84944b4e923cb1c2aae077925c`. Supply the actual verified blob
+bytes in `seed.json`. The accepted Trial B graph must reproduce all 128 entries,
+tree `52ee95a63b545b4de67a44015d81d13fd5ff7e90`, and its original request
+payload digest.
+
+Bring the original independently reviewed RP-02 **report.json** into the
+operator-controlled WSL filesystem. Keep it byte-for-byte, including its
+terminal newline. Its SHA256 must be
+`2694d1eeeb3b975398493949f9853c7962dd41deff3cf6e24d6ab7c5c3eb9337`.
+The corresponding reviewed archive SHA256 is
+`8d0d2bf97b67ef109d5431e71303ccf80b54c87655472d1dd7473b9fab5a9885`.
+Retain the original `$HOME/.std04-lab/spent-std048021db2643e9` marker from
+RP-02 in the original protected credential directory. The runner checks the
+report bytes, exact creation event and prior outcome, and the marker's
+ownership, mode, and format. The marker is the local one-shot record. Preserve
+its custody alongside the report and approval evidence. A missing original
+input blocks live execution.
+
+Choose a new unique label and check the local spent registry. The following
+offline command checks the verified seed and writes a deterministic plan.
+Omit `--seed` only for an offline preview from pinned object identities.
+
+```sh
+python3 tools/std04_reachability.py dry-run --label "$experiment_label" \
+  --seed seed.json > phase-b2-plan.json
+```
+
+Record the plan digest, exact tree entries, expected commit SHA, sole parent,
+canonical JSON payload digest, credentials scope, and approved peer. For
+approval, use the format and freshness rules in section 4 with both effect
+flags false. Add `"experiment": "STD-04 Phase B.2"` and bind the Phase B.2 plan
+digest. Review the current administrative snapshot and retain its provenance.
+The following command is for the WSL operator after separate live approval.
+
+```sh
+python3 tools/std04_reachability.py live --label "$experiment_label" \
+  --seed seed.json --historical-report reviewed-rp02/report.json \
+  --approval phase-b2-approval.json --operator-evidence operator-evidence.json \
+  --evidence-dir phase-b2-evidence \
+  --writer-jwt "$HOME/.std04-lab/writer.jwt" \
+  --observer-token "$HOME/.std04-lab/observer.token"
+```
+
+The runner burns the label before exchanges. It uses writer fixed TLS,
+observer fixed TLS, and writer ordinary TLS for object observations. The
+baseline comprises an immediate round and a second round at least two seconds
+after the first round ends. After all channels return 404, it reads both seed
+controls in each channel. It probes the expected commit in each channel and
+requires absence before the single POST. It requires HTTP 201 and the expected
+SHA, followed by exact commit readback in all three channels. After that
+verification, tree observations occur immediately and at 2- and 10-second
+offsets from the end of the first observation round. Slow exchanges may push
+a later round past its scheduled offset. Read the timestamps per channel.
+
+Budgets are one mint, one commit POST, 48 reads, one revocation attempt, five
+seconds per exchange, and 300 seconds overall. The runner reserves three reads
+and 20 seconds for revocation and the final observer checks of protected main
+and the experiment label's ref and all-state PR inventory. Treat the incremental
+journal as evidence even if final output writing fails. Preserve the journal,
+report, summary, plan, approval, and operator evidence. If cleanup is uncertain,
+investigate token expiry and revoke access through the approved operator
+procedure. Preserve the prior experiment outcome and any mutation uncertainty.
+A later ref-based experiment requires separate review and explicit authorization.
+
+| Outcome | Supported interpretation and remaining uncertainty |
+| --- | --- |
+| `BASELINE_CHANGED_TREE_READABLE` | At least one baseline read returned the exact historical tree. Visibility changed before any new commit attempt. The cause and visibility in other contexts may remain unknown. |
+| `COMMIT_CREATE_REJECTED` | The single POST returned an explicit client rejection. The rejection does not establish whether the tree was stored. Inspect the response evidence and controls before proposing further work. |
+| `COMMIT_CREATE_UNKNOWN` | The POST was attempted, but the result could not be established. The expected commit may exist. Preserve the label and evidence for independent read-only inquiry. |
+| `COMMIT_READBACK_UNVERIFIED` | The POST returned 201 with the expected SHA, but exact commit readback across the approved channels failed. The response alone does not establish verified creation. |
+| `COMMIT_VERIFIED_TREE_READABLE` | The exact commit was read back and at least one later read returned the exact tree. The timing supports an association. Causation and ref-level reachability remain unestablished. |
+| `COMMIT_VERIFIED_TREE_PERSISTENT_404` | The exact commit was read back and all later tree observations returned 404 within the window. An unreferenced commit did not make the tree readable during observation. Ref-level reachability and longer-term visibility remain open. |
+| `CONTENT_MISMATCH` | A returned target or commit identity or content failed exact verification. Inspect the channel and stage before drawing a visibility conclusion. |
+| `CONTROL_FAILURE` | A prerequisite, collision probe, read budget, or observation failed. Inspect the stage and POST evidence to determine whether a commit was attempted or verified. |
+| `CLEANUP_UNCERTAIN` | Revocation, final observation, or evidence persistence could not be verified. Retain the underlying outcome and complete independent cleanup checks. |

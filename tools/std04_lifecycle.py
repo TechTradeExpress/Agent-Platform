@@ -266,6 +266,25 @@ def commit(root, parent, label):
     )
 
 
+def variant_trees(control_tree, control_blob_sha, label):
+    variants = []
+    for suffix in ("b", "c"):
+        additions = [
+            entry(f"std04-{label}-{suffix}-{n:03}.txt", "100644", control_blob_sha)
+            for n in range(125)
+        ] + [
+            entry(f"std04-{label}-{suffix}-{n}", "040000", control_tree.sha)
+            for n in ("sub-a", "sub-b")
+        ]
+        complete = entries(control_tree.content + additions)
+        variants.append(
+            tree(complete)
+            if suffix == "b"
+            else tree(complete, base=control_tree.sha, overlay=additions)
+        )
+    return variants
+
+
 def graph(seed, label, *, live=False):
     need(
         isinstance(seed, dict)
@@ -301,21 +320,7 @@ def graph(seed, label, *, live=False):
             entry("seed-control.txt", "100644", control_blob.sha),
         ]
     )
-    variants = []
-    for suffix in ("b", "c"):
-        additions = [
-            entry(f"std04-{label}-{suffix}-{n:03}.txt", "100644", control_blob.sha)
-            for n in range(125)
-        ] + [
-            entry(f"std04-{label}-{suffix}-{n}", "040000", control_tree.sha)
-            for n in ("sub-a", "sub-b")
-        ]
-        complete = entries(seed_entries + additions)
-        variants.append(
-            tree(complete)
-            if suffix == "b"
-            else tree(complete, base=control_tree.sha, overlay=additions)
-        )
+    variants = variant_trees(control_tree, control_blob.sha, label)
     trials = {
         "A": [test_blob, nested, root, commit(root.sha, seed["commit"], label)],
         "B": [variants[0]],
