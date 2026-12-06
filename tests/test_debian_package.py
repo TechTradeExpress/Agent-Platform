@@ -465,6 +465,7 @@ def test_role_import_cannot_pull_source_only_contract(tmp_path, role, module, na
         "artifact_pull",
         "artifact_remote",
         "standard_publisher",
+        "standard_r5_evidence",
     ],
 )
 def test_source_only_contract_excluded_from_every_role_phase_archive(

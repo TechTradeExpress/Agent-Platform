@@ -45,8 +45,9 @@ independent review and human-only merge remain separate.
    ```
 
 3. Under separate host approval, the administrator stages the reviewed
-   `agent_platform` modules `__init__`, `standard_publisher`, `worker_publisher`,
-   `worker_publish_artifact`, `worker_publish_io` and `worker_publish_signer` in
+   `agent_platform` modules `__init__`, `standard_publisher`,
+   `standard_r5_evidence`, `worker_publisher`, `worker_publish_artifact`,
+   `worker_publish_io` and `worker_publish_signer` in
    `/usr/local/lib/agent-platform-standard/agent_platform`. Use a root-owned
    nonwritable-to-others tree and the trusted system Python and cryptography.
    Verify the existing `ap-publisher` account has its own nonroot UID/GID and
