@@ -28,6 +28,8 @@ OBSERVATION = ROOT / "pre-ref-observation.json"
 ABORTED = "ABORTED_RECONCILED"
 PRE_REF_DISPOSITION = "PRE_REF_BLOB_PRESENT_REVOKED"
 TREE_DISPOSITION = "PRE_REF_TREE_UNVERIFIED_REVOKED"
+TREE_PRESENT_DISPOSITION = "PRE_REF_TREE_PRESENT_REVOKED"
+TREE_DISPOSITIONS = (TREE_DISPOSITION, TREE_PRESENT_DISPOSITION)
 TREE_RECOVERY_VERSION = 1
 FAILURE_EVIDENCE = ROOT / "pre-ref-failure.json"
 HISTORICAL_BASIS = "reviewed_post_validation_original_response_unavailable"
@@ -65,6 +67,14 @@ TREE_R4 = {
     "base_tree": "a8f5e761d2ce22a9e53e1d9e0dcc8deae235b500",
     "head": "8829ac073a3f0c5ec266a1c15d0979de3e110a02",
     "tree": "5182467000bcf11433278da32de5a5dc6a967bef",
+    "present_tree_entries": 127,
+    "present_tree_bytes": 6775,
+    "present_tree_sha256": (
+        "c7ed0b1507efcb1bffb272109f5672a7709b6004c17e42d903a103dfb017105e"
+    ),
+    "present_failure_sha256": (
+        "419b863a43eaab66da4fd2c8ca4b5b6f46d05329808ad2a7ade90c0a3258ea25"
+    ),
     "control_blob": "3257b5de2dda0a0acba835f462d77b3caa628705",
 }
 JOURNAL = "/var/lib/ap-standard-publisher/journal"
@@ -177,7 +187,7 @@ class StandardJournal(Journal):
         approval=None,
     ):
         art.need(
-            (approval is not None) == (pins.get("disposition") == TREE_DISPOSITION)
+            (approval is not None) == (pins.get("disposition") in TREE_DISPOSITIONS)
         )
         snapshot = os.pread(self.fd, self.size + 1, 0)
         art.need(art.digest(observation) == pins["observation_sha256"])
@@ -195,7 +205,7 @@ class StandardJournal(Journal):
         expected = (
             snapshot + art.encoded({"previous": self.head, "record": record}) + b"\n"
         )
-        tree_recovery = result["disposition"] == TREE_DISPOSITION
+        tree_recovery = result["disposition"] in TREE_DISPOSITIONS
         if tree_recovery:
             verify_abandoned_history(expected, record)
         authorize()
@@ -462,7 +472,7 @@ def terminal_history(raw, *, pending=None):
         art.need(claim["ref"] not in refs and claim["issue"] not in issues)
         if (
             terminal.get("phase") == ABORTED
-            and terminal.get("disposition") == TREE_DISPOSITION
+            and terminal.get("disposition") in TREE_DISPOSITIONS
         ):
             verify_tree_terminal(attempt, claim, binding)
         elif terminal.get("phase") == ABORTED:
@@ -513,11 +523,22 @@ def tree_pin_fields():
 
 def verify_tree_terminal(attempt, claim, binding):
     terminal, previous_digest = attempt[-1]
+    fields = (TREE_APPROVAL_FIELDS - {"expires"}) | {
+        "phase",
+        "approval_sha256",
+        "prefix_sha256",
+        "head",
+        "tree",
+    }
+    if terminal["disposition"] == TREE_PRESENT_DISPOSITION:
+        fields.add("target_tree_sha256")
+        art.need(
+            terminal.get("target_tree_sha256") == TREE_R4["present_tree_sha256"]
+            and terminal.get("failure_sha256") == TREE_R4["present_failure_sha256"]
+        )
     art.need(
         binding is None
-        and set(terminal)
-        == (TREE_APPROVAL_FIELDS - {"expires"})
-        | {"phase", "approval_sha256", "prefix_sha256", "head", "tree"}
+        and set(terminal) == fields
         and type(terminal["version"]) is int
         and terminal["version"] == TREE_RECOVERY_VERSION
         and terminal["historical_basis"] == HISTORICAL_BASIS
@@ -824,7 +845,7 @@ def reconcile_pre_ref(
         now = int(time.time())
         pins = reconciliation_pins(approval, now)
         art.need(
-            pins.get("disposition") == TREE_DISPOSITION
+            pins.get("disposition") in TREE_DISPOSITIONS
             and pins["job_sha256"] == job_sha
             and pins["journal_sha256"] == journal_sha
         )
@@ -897,7 +918,7 @@ def check_observation_window(proof, pins, now):
     )
 
 
-def verify_tree_observation(raw, pins, job, now):
+def verify_tree_observation(raw, pins, job, now, target_raw):
     proof = art.decode(raw)
     check_observation_window(proof, pins, now)
     identity = (
@@ -926,6 +947,7 @@ def verify_tree_observation(raw, pins, job, now):
     root = pub.ROOT
     base_tree, blob = TREE_R4["base_tree"], TREE_R4["control_blob"]
     missing = {"message": "Not Found"}
+    present = pins["disposition"] == TREE_PRESENT_DISPOSITION
     reads = {
         "repository": (
             root,
@@ -951,7 +973,11 @@ def verify_tree_observation(raw, pins, job, now):
         "ref": (root + "/git/ref/" + job["ref"][5:], 404, missing),
         "pulls": (pub.head_pulls(job) + "&page=1", 200, []),
         "head": (root + "/git/commits/" + job["head"], 404, missing),
-        "target_tree": (root + "/git/trees/" + pins["oid"], 404, missing),
+        "target_tree": (
+            root + "/git/trees/" + pins["oid"],
+            200 if present else 404,
+            None if present else missing,
+        ),
         "base_commit": (
             root + "/git/commits/" + job["base"],
             200,
@@ -981,8 +1007,18 @@ def verify_tree_observation(raw, pins, job, now):
         blob,
     )
 
+    if present:
+        value = proof["reads"]["target_tree"]["value"]
+        reconstructed = reconstruct_observed_tree(value, pins["oid"])
+        art.need(
+            reconstructed == target_raw
+            and len(value["tree"]) == TREE_R4["present_tree_entries"]
+            and len(reconstructed) == TREE_R4["present_tree_bytes"]
+            and art.digest(reconstructed) == TREE_R4["present_tree_sha256"]
+        )
 
-def verify_controls(tree, blob, tree_oid, blob_oid):
+
+def reconstruct_observed_tree(tree, tree_oid):
     art.need(
         type(tree) is dict
         and set(tree) == {"sha", "tree", "truncated"}
@@ -1013,7 +1049,12 @@ def verify_controls(tree, blob, tree_oid, blob_oid):
         for e in ordered
     )
     art.need(art.tree(raw) == ordered and art.oid("tree", raw) == tree_oid)
-    art.need(any(e["type"] == "blob" and e["sha"] == blob_oid for e in entries))
+    return raw
+
+
+def verify_controls(tree, blob, tree_oid, blob_oid):
+    reconstruct_observed_tree(tree, tree_oid)
+    art.need(any(e["type"] == "blob" and e["sha"] == blob_oid for e in tree["tree"]))
     art.need(
         type(blob) is dict
         and set(blob) == {"sha", "encoding", "content"}
@@ -1071,16 +1112,20 @@ def reconcile_tree(job, objects, journal, observation, failure, approval, pins, 
         "status": "UNKNOWN_NEEDS_HUMAN",
     }
     art.need(art.encoded(art.decode(failure)) == art.encoded(expected_failure))
-    verify_tree_observation(observation, pins, job, now)
+    verify_tree_observation(observation, pins, job, now, objects[oid][1])
     suffix = pre_ref_records(historical_claim(job), oid)
     terminal_history(journal, pending=([suffix], TREE_R4["prefix_sha256"]))
     art.need(journal.count(b"\n") == 20)
-    return {key: value for key, value in pins.items() if key != "expires"} | {
+    result = {key: value for key, value in pins.items() if key != "expires"} | {
         "approval_sha256": art.digest(approval),
         "prefix_sha256": TREE_R4["prefix_sha256"],
         "head": job["head"],
         "tree": job["tree"],
     }
+
+    if pins["disposition"] == TREE_PRESENT_DISPOSITION:
+        result["target_tree_sha256"] = art.digest(objects[oid][1])
+    return result
 
 
 def diagnostic(exc):
@@ -1122,13 +1167,15 @@ def reconciliation_pins(raw, now):
     if "disposition" in approval:
         art.need(
             set(approval) == TREE_APPROVAL_FIELDS
-            and approval["disposition"] == TREE_DISPOSITION
+            and approval["disposition"] in TREE_DISPOSITIONS
             and type(approval["version"]) is int
             and approval["version"] == TREE_RECOVERY_VERSION
             and approval["historical_basis"] == HISTORICAL_BASIS
             and all(approval[key] == value for key, value in tree_pin_fields().items())
             and is_digest(approval["failure_sha256"])
         )
+        if approval["disposition"] == TREE_PRESENT_DISPOSITION:
+            art.need(approval["failure_sha256"] == TREE_R4["present_failure_sha256"])
     else:
         art.need(set(approval) == RECONCILIATION_PINS | {"expires"})
     expires = approval["expires"]
@@ -1170,7 +1217,7 @@ def main(argv=None):
                     "approval": approval,
                     "failure": read_file(str(FAILURE_EVIDENCE), 0, 4096),
                 }
-                if pins.get("disposition") == TREE_DISPOSITION
+                if pins.get("disposition") in TREE_DISPOSITIONS
                 else {}
             )
             result = journal.reconcile(

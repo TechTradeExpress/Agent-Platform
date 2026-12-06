@@ -426,10 +426,13 @@ def test_failed_apply_does_not_append(evidence, tmp_path, monkeypatch, fault):
         journal.close()
 
 
+@pytest.mark.parametrize("present", [False, True])
 def test_cli_recovery_reads_only_offline_inputs(
-    evidence, tmp_path, monkeypatch, capsys
+    evidence, tmp_path, monkeypatch, capsys, present
 ):
     e = evidence
+    if present:
+        use_present_tree(e)
     path, journal = open_synthetic(e, tmp_path, monkeypatch)
     journal.close()
     observation, failure, pins = inputs(e)
@@ -481,3 +484,127 @@ def test_partial_append_poisons_journal_without_repair(evidence, tmp_path, monke
         assert path.read_bytes() == partial
     finally:
         journal.close()
+
+
+def use_present_tree(e):
+    oid = e.profile["oid"]
+    raw = e.objects[oid][1]
+    entries = a.tree(raw)
+    e.profile.update(
+        present_tree_entries=len(entries),
+        present_tree_bytes=len(raw),
+        present_tree_sha256=a.digest(raw),
+        present_failure_sha256=a.digest(a.encoded(e.failure)),
+    )
+    e.approval["disposition"] = s.TREE_PRESENT_DISPOSITION
+    e.observation["reads"]["target_tree"].update(
+        status=200, value={"sha": oid, "truncated": False, "tree": entries}
+    )
+
+
+def test_abandon_with_exact_present_tree(evidence, tmp_path, monkeypatch):
+    e = evidence
+    use_present_tree(e)
+    path, journal = open_synthetic(e, tmp_path, monkeypatch)
+    job = a.decode(e.job)
+    try:
+        result = apply(journal, e)
+        final = path.read_bytes()
+        assert final.startswith(e.journal) and len(final.splitlines()) == 21
+        record = a.decode(final.splitlines()[-1])["record"]
+        expected = {"phase": s.ABORTED, **reconcile(e)}
+        assert record == expected
+        assert record["disposition"] == s.TREE_PRESENT_DISPOSITION
+        assert record["target_tree_sha256"] == a.digest(e.objects[e.profile["oid"]][1])
+        assert result["next_journal_sha256"] == a.digest(final)
+        pin = {"journal_sha256": a.digest(final)}
+        journal.admissible(job | pin | {"id": "e" * 32})
+        with pytest.raises(a.Blocked):
+            journal.admissible(job | pin)
+        with pytest.raises(a.Blocked):
+            apply(journal, e)
+        assert path.read_bytes() == final
+        for change in (
+            {"disposition": s.TREE_DISPOSITION},
+            {"target_tree_sha256": "0" * 64},
+            {"failure_sha256": "1" * 64},
+        ):
+            with pytest.raises(a.Blocked):
+                s.terminal_history(chain([*e.records, record | change]))
+    finally:
+        journal.close()
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "sha",
+        "path",
+        "mode",
+        "type",
+        "entry_sha",
+        "missing",
+        "extra",
+        "duplicate",
+        "truncated",
+        "omitted_truncated",
+        "malformed",
+    ],
+)
+def test_present_tree_requires_exact_reconstructed_contents(evidence, change):
+    e = evidence
+    use_present_tree(e)
+    observation = e.observation["reads"]["target_tree"]
+    value = observation["value"]
+    entries = value["tree"]
+    if change == "sha":
+        value["sha"] = "b" * 40
+    elif change == "truncated":
+        value["truncated"] = True
+    elif change == "omitted_truncated":
+        del value["truncated"]
+    elif change == "malformed":
+        entries[0] = []
+    elif change == "missing":
+        entries.pop()
+    elif change in ("extra", "duplicate"):
+        entries.append(entries[0] | ({"path": "extra"} if change == "extra" else {}))
+    else:
+        key, replacement = {
+            "path": ("path", "different"),
+            "mode": ("mode", "100755"),
+            "type": ("type", "tree"),
+            "entry_sha": ("sha", "b" * 40),
+        }[change]
+        entries[0][key] = replacement
+    with pytest.raises(a.Blocked):
+        reconcile(e)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "present_404",
+        "unverified_200",
+        "wrong_failure",
+        "head",
+        "pulls",
+        "main",
+        "ref",
+        "control",
+    ],
+)
+def test_present_requires_approved_observation_and_existing_checks(evidence, fault):
+    e = evidence
+    use_present_tree(e)
+    reads = e.observation["reads"]
+    if fault == "present_404":
+        reads["target_tree"].update(status=404, value={"message": "Not Found"})
+    elif fault == "unverified_200":
+        e.approval["disposition"] = s.TREE_DISPOSITION
+    elif fault == "wrong_failure":
+        e.failure["failure"]["http_status"] = 403
+    else:
+        reads["control_blob" if fault == "control" else fault]["status"] = 500
+    with pytest.raises(a.Blocked):
+        reconcile(e)

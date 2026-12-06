@@ -470,3 +470,46 @@ depend on independent collection and human provenance checks. Local
 replay cannot authenticate arbitrary replacement of both evidence and its
 trusted digests. No real R4 evidence was collected and no actual recovery
 was executed during this implementation.
+
+### Phase C.2 RP-01 when the R4 target tree is readable
+
+The separate `PRE_REF_TREE_PRESENT_REVOKED` disposition uses the same fixed
+R4 recovery inputs, version 1 schemas, journal checks, and offline command.
+The historical failure remains the exact tree readback 404 record. For this
+disposition, preserve the original failure file with SHA256
+`419b863a43eaab66da4fd2c8ca4b5b6f46d05329808ad2a7ade90c0a3258ea25`.
+The historical POST response remains unavailable.
+
+| Approved disposition | Required fresh `target_tree` observation |
+| --- | --- |
+| `PRE_REF_TREE_UNVERIFIED_REVOKED` | HTTP 404 with `{"message":"Not Found"}`, using the existing C.2 rules. |
+| `PRE_REF_TREE_PRESENT_REVOKED` | HTTP 200 on the same exact, nonrecursive tree route, with the complete value described below. |
+
+For a future separate approval, collect all reads from the existing runbook
+again, within one fresh observation window. For HTTP 200 retain the complete
+original response under operator custody. Project the observation `value`
+to exactly `sha`, `truncated`, and `tree`. Preserve the returned SHA and
+explicit `truncated: false`. Project each tree entry to `path`, `mode`,
+`type`, and `sha`, keeping all entries. Check the original response is
+complete and has no pagination or truncation before recording
+`complete: true` and `link: null`. A changed state requires renewed analysis
+and explicit approval for that disposition. The command never switches
+dispositions.
+
+The approved tree Git SHA is `729ebd084c1ec892f9a568038de12b6a9c4dda52`.
+The normalized response must reconstruct to the exact candidate bytes and
+Git tree SHA, with 127 entries, 6,775 canonical bytes and SHA256
+`c7ed0b1507efcb1bffb272109f5672a7709b6004c17e42d903a103dfb017105e`.
+The underlying GitHub visibility change remains unexplained. These pins
+come from reviewed observations and do not replace fresh evidence or
+approval.
+
+The approval uses the existing version 1 fields with `disposition` set to
+`PRE_REF_TREE_PRESENT_REVOKED`. The resulting terminal record adds
+`target_tree_sha256`, the reconstructed canonical bytes' SHA256. Replay
+requires this field and the pinned failure digest for the present
+disposition. The unverified terminal format stays unchanged. Both
+dispositions leave the original UNKNOWN effect intact and consume the
+historical job permanently. The present disposition establishes exact
+visibility of one tree at observation time. It does not establish
+publication of the candidate graph or a successful historical transaction.
