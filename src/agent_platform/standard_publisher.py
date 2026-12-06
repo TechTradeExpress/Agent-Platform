@@ -1,6 +1,7 @@
 """Operator-run worker01 Draft publication using the existing AP-WP/1 transaction."""
 
 import argparse
+import base64
 import hashlib
 import os
 import pwd
@@ -26,11 +27,46 @@ RECONCILIATION = ROOT / "pre-ref-approval.json"
 OBSERVATION = ROOT / "pre-ref-observation.json"
 ABORTED = "ABORTED_RECONCILED"
 PRE_REF_DISPOSITION = "PRE_REF_BLOB_PRESENT_REVOKED"
+TREE_DISPOSITION = "PRE_REF_TREE_UNVERIFIED_REVOKED"
+TREE_RECOVERY_VERSION = 1
+FAILURE_EVIDENCE = ROOT / "pre-ref-failure.json"
+HISTORICAL_BASIS = "reviewed_post_validation_original_response_unavailable"
 DEFERRED_TREE = "DEFERRED_TREE"
 GRAPH_VERIFIED = "GRAPH_VERIFIED"
 GRAPH_CONTRACT_VERSION = 1
 CLAIM_FIELDS = {"phase", "job", "ref", "issue", "head"}
 RECONCILIATION_PINS = {"job_sha256", "journal_sha256", "observation_sha256"}
+TREE_APPROVAL_FIELDS = RECONCILIATION_PINS | {
+    "version",
+    "disposition",
+    "candidate_sha256",
+    "failure_sha256",
+    "job",
+    "ref",
+    "oid",
+    "expires",
+    "historical_basis",
+}
+TREE_R4 = {
+    "job": "1fb766159557b3ff4ea35fa5a9153496",
+    "job_sha256": "f0836d074568db454d4d0803d51fcd15f3d4af545cbc7e51844944f316ec3c3e",
+    "candidate_sha256": "21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a83281f0ac22",
+    "journal_sha256": (
+        "52c1deacf0c34e8c988e5b2de8725ea80aa74b393ca5148b47fcfdbc64cd064a"
+    ),
+    "prefix_sha256": "ca23598a04a983f8fa841aebb21f94805e6da5eddd9d4d7c642ed2241ccd2c3d",
+    "ref": "refs/heads/feature/issue-232-standard-publisher-pilot-r3",
+    "oid": "729ebd084c1ec892f9a568038de12b6a9c4dda52",
+    "repo_node": "R_kgDOVZjJPA",
+    "owner_id": 276109898,
+    "issue": 232,
+    "issue_id": 6812182996,
+    "base": "7eaed6542b72c9268d92e4e701cc871077f6404c",
+    "base_tree": "a8f5e761d2ce22a9e53e1d9e0dcc8deae235b500",
+    "head": "8829ac073a3f0c5ec266a1c15d0979de3e110a02",
+    "tree": "5182467000bcf11433278da32de5a5dc6a967bef",
+    "control_blob": "3257b5de2dda0a0acba835f462d77b3caa628705",
+}
 JOURNAL = "/var/lib/ap-standard-publisher/journal"
 CONTRACT = "standard-worker01"
 FIELDS = {
@@ -129,7 +165,20 @@ class StandardJournal(Journal):
         self.admissible(job, signer=signer)
         self.append(graph_claim(job))
 
-    def reconcile(self, job, candidate, observation, pins, authorize):
+    def reconcile(
+        self,
+        job,
+        candidate,
+        observation,
+        pins,
+        authorize,
+        *,
+        failure=None,
+        approval=None,
+    ):
+        art.need(
+            (approval is not None) == (pins.get("disposition") == TREE_DISPOSITION)
+        )
         snapshot = os.pread(self.fd, self.size + 1, 0)
         art.need(art.digest(observation) == pins["observation_sha256"])
         result = reconcile_pre_ref(
@@ -139,17 +188,32 @@ class StandardJournal(Journal):
             observation,
             job_sha=pins["job_sha256"],
             journal_sha=pins["journal_sha256"],
+            failure=failure,
+            approval=approval,
         )
+        record = {"phase": ABORTED, **result}
+        expected = (
+            snapshot + art.encoded({"previous": self.head, "record": record}) + b"\n"
+        )
+        tree_recovery = result["disposition"] == TREE_DISPOSITION
+        if tree_recovery:
+            verify_abandoned_history(expected, record)
         authorize()
+        if tree_recovery:
+            now = int(time.time())
+            art.need(reconciliation_pins(approval, now) == pins)
+            check_observation_window(art.decode(observation), pins, now)
         art.need(os.pread(self.fd, self.size + 1, 0) == snapshot)
         art.need(len(self.events) < EVENT_LIMIT)
-        self.append({"phase": ABORTED, **result})
-        expected = snapshot + art.encoded(self.events[-1]) + b"\n"
-        art.need(os.pread(self.fd, self.size + 1, 0) == expected)
+        self.append(record)
+        actual = os.pread(self.fd, self.size + 1, 0)
+        art.need(actual == expected)
+        if tree_recovery:
+            verify_abandoned_history(actual, record)
         return {
             "status": ABORTED,
             **result,
-            "next_journal_sha256": art.digest(expected),
+            "next_journal_sha256": art.digest(actual),
         }
 
 
@@ -396,7 +460,12 @@ def terminal_history(raw, *, pending=None):
         art.need(job_id not in seen)
         seen.add(job_id)
         art.need(claim["ref"] not in refs and claim["issue"] not in issues)
-        if terminal.get("phase") == ABORTED:
+        if (
+            terminal.get("phase") == ABORTED
+            and terminal.get("disposition") == TREE_DISPOSITION
+        ):
+            verify_tree_terminal(attempt, claim, binding)
+        elif terminal.get("phase") == ABORTED:
             art.need(
                 set(terminal)
                 == RECONCILIATION_PINS
@@ -426,6 +495,57 @@ def terminal_history(raw, *, pending=None):
             return seen, refs, issues
     art.need(pending is None)
     return seen, refs, issues
+
+
+def tree_pin_fields():
+    return {
+        key: TREE_R4[key]
+        for key in (
+            "job",
+            "job_sha256",
+            "candidate_sha256",
+            "journal_sha256",
+            "ref",
+            "oid",
+        )
+    }
+
+
+def verify_tree_terminal(attempt, claim, binding):
+    terminal, previous_digest = attempt[-1]
+    art.need(
+        binding is None
+        and set(terminal)
+        == (TREE_APPROVAL_FIELDS - {"expires"})
+        | {"phase", "approval_sha256", "prefix_sha256", "head", "tree"}
+        and type(terminal["version"]) is int
+        and terminal["version"] == TREE_RECOVERY_VERSION
+        and terminal["historical_basis"] == HISTORICAL_BASIS
+        and all(terminal[key] == value for key, value in tree_pin_fields().items())
+        and all(
+            terminal[key] == TREE_R4[key] for key in ("prefix_sha256", "head", "tree")
+        )
+        and all(
+            is_digest(terminal[key])
+            for key in ("approval_sha256", "failure_sha256", "observation_sha256")
+        )
+        and terminal["head"] == claim["head"]
+        and claim["issue"] == TREE_R4["issue"]
+        and claim["ref"] == terminal["ref"]
+        and attempt[0][1] == TREE_R4["prefix_sha256"]
+        and previous_digest == terminal["journal_sha256"]
+        and [record for record, _ in attempt[:-1]]
+        == pre_ref_records(claim, terminal["oid"])
+    )
+
+
+def verify_abandoned_history(raw, record):
+    seen, refs, issues = terminal_history(raw)
+    art.need(
+        record["job"] in seen
+        and record["ref"] not in refs
+        and TREE_R4["issue"] not in issues
+    )
 
 
 def graph_inventory(objects, root):
@@ -670,7 +790,15 @@ def publish(job, order, inventory, client, jwt, journal, authorize):
 
 
 def reconcile_pre_ref(
-    job_data, candidate, journal, observation, *, job_sha, journal_sha
+    job_data,
+    candidate,
+    journal,
+    observation,
+    *,
+    job_sha,
+    journal_sha,
+    failure=None,
+    approval=None,
 ):
     """Correlate one retained pre-ref failure with exact offline evidence."""
     for data, limit in (
@@ -691,6 +819,19 @@ def reconcile_pre_ref(
     job = validate_job(retained, retained["expires"] - 1)
     art.need(art.digest(candidate) == job["artifact_sha256"])
     objects, _, _, _ = art.validate(candidate, job["head"], job["tree"], job["base"])
+
+    if approval is not None:
+        now = int(time.time())
+        pins = reconciliation_pins(approval, now)
+        art.need(
+            pins.get("disposition") == TREE_DISPOSITION
+            and pins["job_sha256"] == job_sha
+            and pins["journal_sha256"] == journal_sha
+        )
+        return reconcile_tree(
+            job, objects, journal, observation, failure, approval, pins, now
+        )
+    art.need(failure is None)
 
     proof = art.decode(observation)
     art.need(
@@ -745,6 +886,203 @@ def reconcile_pre_ref(
     }
 
 
+def check_observation_window(proof, pins, now):
+    art.need(type(proof) is dict)
+    observed_at, valid_until = proof.get("observed_at"), proof.get("valid_until")
+    art.need(
+        type(observed_at) is int
+        and type(valid_until) is int
+        and 0 <= observed_at <= now < valid_until <= observed_at + 300
+        and pins["expires"] <= valid_until
+    )
+
+
+def verify_tree_observation(raw, pins, job, now):
+    proof = art.decode(raw)
+    check_observation_window(proof, pins, now)
+    identity = (
+        tree_pin_fields()
+        | {
+            key: TREE_R4[key]
+            for key in (
+                "repo_node",
+                "owner_id",
+                "issue",
+                "issue_id",
+                "base",
+                "head",
+                "tree",
+            )
+        }
+        | {"repository": pub.REPOSITORY, "repo_id": pub.REPO_ID, "contract": CONTRACT}
+    )
+    art.need(
+        set(proof) == {"version", "identity", "observed_at", "valid_until", "reads"}
+        and type(proof["version"]) is int
+        and proof["version"] == TREE_RECOVERY_VERSION
+        and art.encoded(proof["identity"]) == art.encoded(identity)
+        and job["expires"] <= proof["observed_at"]
+    )
+    root = pub.ROOT
+    base_tree, blob = TREE_R4["base_tree"], TREE_R4["control_blob"]
+    missing = {"message": "Not Found"}
+    reads = {
+        "repository": (
+            root,
+            200,
+            {
+                "full_name": pub.REPOSITORY,
+                "id": pub.REPO_ID,
+                "node_id": job["repo_node"],
+                "owner_id": job["owner_id"],
+                "default_branch": "main",
+            },
+        ),
+        "issue": (
+            root + f"/issues/{job['issue']}",
+            200,
+            {
+                "id": job["issue_id"],
+                "number": job["issue"],
+                "state": "open",
+            },
+        ),
+        "main": (root + "/branches/main", 200, {"sha": job["base"], "protected": True}),
+        "ref": (root + "/git/ref/" + job["ref"][5:], 404, missing),
+        "pulls": (pub.head_pulls(job) + "&page=1", 200, []),
+        "head": (root + "/git/commits/" + job["head"], 404, missing),
+        "target_tree": (root + "/git/trees/" + pins["oid"], 404, missing),
+        "base_commit": (
+            root + "/git/commits/" + job["base"],
+            200,
+            {"sha": job["base"], "tree": base_tree},
+        ),
+        "base_tree": (root + "/git/trees/" + base_tree, 200, None),
+        "control_blob": (root + "/git/blobs/" + blob, 200, None),
+    }
+    art.need(type(proof["reads"]) is dict and set(proof["reads"]) == set(reads))
+    for name, (route, status, expected) in reads.items():
+        observation = proof["reads"][name]
+        art.need(
+            type(observation) is dict
+            and set(observation) == {"route", "status", "link", "complete", "value"}
+            and observation["route"] == route
+            and type(observation["status"]) is int
+            and observation["status"] == status
+            and observation["link"] is None
+            and observation["complete"] is True
+        )
+        if expected is not None:
+            art.need(art.encoded(observation["value"]) == art.encoded(expected))
+    verify_controls(
+        proof["reads"]["base_tree"]["value"],
+        proof["reads"]["control_blob"]["value"],
+        base_tree,
+        blob,
+    )
+
+
+def verify_controls(tree, blob, tree_oid, blob_oid):
+    art.need(
+        type(tree) is dict
+        and set(tree) == {"sha", "tree", "truncated"}
+        and tree["sha"] == tree_oid
+        and tree["truncated"] is False
+        and type(tree["tree"]) is list
+        and len(tree["tree"]) <= art.MAX_OBJECTS
+    )
+    entries = tree["tree"]
+    for entry in entries:
+        art.need(
+            type(entry) is dict
+            and set(entry) == {"path", "mode", "type", "sha"}
+            and type(entry["path"]) is str
+            and 0 < len(entry["path"]) <= 255
+            and entry["mode"] in ("040000", "100644", "100755")
+            and art.sha(entry["sha"])
+        )
+    ordered = sorted(
+        entries, key=lambda e: e["path"] + ("/" if e["mode"] == "040000" else "")
+    )
+    raw = b"".join(
+        e["mode"].lstrip("0").encode()
+        + b" "
+        + e["path"].encode()
+        + b"\0"
+        + bytes.fromhex(e["sha"])
+        for e in ordered
+    )
+    art.need(art.tree(raw) == ordered and art.oid("tree", raw) == tree_oid)
+    art.need(any(e["type"] == "blob" and e["sha"] == blob_oid for e in entries))
+    art.need(
+        type(blob) is dict
+        and set(blob) == {"sha", "encoding", "content"}
+        and blob["sha"] == blob_oid
+        and blob["encoding"] == "base64"
+        and type(blob["content"]) is str
+        and len(blob["content"]) <= 4 * ((art.MAX_OBJECT + 2) // 3)
+    )
+    data = base64.b64decode(blob["content"], validate=True)
+    art.need(
+        len(data) <= art.MAX_OBJECT
+        and base64.b64encode(data).decode() == blob["content"]
+        and art.oid("blob", data) == blob_oid
+    )
+
+
+def reconcile_tree(job, objects, journal, observation, failure, approval, pins, now):
+    art.need(
+        job["id"] == pins["job"]
+        and job["artifact_sha256"] == pins["candidate_sha256"]
+        and job["journal_sha256"] == TREE_R4["prefix_sha256"]
+        and all(
+            job[key] == TREE_R4[key]
+            for key in (
+                "repo_node",
+                "owner_id",
+                "issue",
+                "issue_id",
+                "base",
+                "head",
+                "tree",
+                "ref",
+            )
+        )
+        and art.digest(journal) == pins["journal_sha256"]
+        and art.digest(observation) == pins["observation_sha256"]
+        and type(failure) is bytes
+        and 0 < len(failure) <= 4096
+        and art.digest(failure) == pins["failure_sha256"]
+    )
+    oid = pins["oid"]
+    art.need(
+        oid in objects and objects[oid][0] == "tree" and art.oid(*objects[oid]) == oid
+    )
+    expected_failure = {
+        "contract": CONTRACT,
+        "failure": {
+            "http_status": 404,
+            "kind": "tree",
+            "oid": oid,
+            "operation": "object",
+            "reason": "unexpected_status",
+            "stage": "object_readback",
+        },
+        "status": "UNKNOWN_NEEDS_HUMAN",
+    }
+    art.need(art.encoded(art.decode(failure)) == art.encoded(expected_failure))
+    verify_tree_observation(observation, pins, job, now)
+    suffix = pre_ref_records(historical_claim(job), oid)
+    terminal_history(journal, pending=([suffix], TREE_R4["prefix_sha256"]))
+    art.need(journal.count(b"\n") == 20)
+    return {key: value for key, value in pins.items() if key != "expires"} | {
+        "approval_sha256": art.digest(approval),
+        "prefix_sha256": TREE_R4["prefix_sha256"],
+        "head": job["head"],
+        "tree": job["tree"],
+    }
+
+
 def diagnostic(exc):
     if not isinstance(exc, pub.PublicationFailure):
         return {}
@@ -780,9 +1118,19 @@ def is_digest(value):
 
 def reconciliation_pins(raw, now):
     approval = art.decode(raw)
-    art.need(
-        type(approval) is dict and set(approval) == RECONCILIATION_PINS | {"expires"}
-    )
+    art.need(type(approval) is dict)
+    if "disposition" in approval:
+        art.need(
+            set(approval) == TREE_APPROVAL_FIELDS
+            and approval["disposition"] == TREE_DISPOSITION
+            and type(approval["version"]) is int
+            and approval["version"] == TREE_RECOVERY_VERSION
+            and approval["historical_basis"] == HISTORICAL_BASIS
+            and all(approval[key] == value for key, value in tree_pin_fields().items())
+            and is_digest(approval["failure_sha256"])
+        )
+    else:
+        art.need(set(approval) == RECONCILIATION_PINS | {"expires"})
     expires = approval["expires"]
     art.need(type(expires) is int and now < expires <= now + 300)
     art.need(all(is_digest(approval[field]) for field in RECONCILIATION_PINS))
@@ -817,12 +1165,21 @@ def main(argv=None):
                     and int(time.time()) < pins["expires"]
                 )
 
+            recovery_inputs = (
+                {
+                    "approval": approval,
+                    "failure": read_file(str(FAILURE_EVIDENCE), 0, 4096),
+                }
+                if pins.get("disposition") == TREE_DISPOSITION
+                else {}
+            )
             result = journal.reconcile(
                 read_file(str(JOB), 0, 16384),
                 read_file(str(ARTIFACT), 0, art.MAX_WIRE),
                 read_file(str(OBSERVATION), 0, 6 * 1024 * 1024),
                 pins,
                 authorize_reconciliation,
+                **recovery_inputs,
             )
             print(art.encoded({**result, "contract": CONTRACT}).decode())
             return 0

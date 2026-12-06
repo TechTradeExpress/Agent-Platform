@@ -333,3 +333,140 @@ tree SHA. The response SHA identified the commit. The laboratory created
 no ref or PR, confirmed token revocation, and observed unchanged laboratory
 and production main. Phase B.3 is deferred. The internal GitHub cause and a
 general object persistence or visibility guarantee remain unestablished.
+
+## STD-04 Phase C.2 legacy tree abandonment
+
+`PRE_REF_TREE_UNVERIFIED_REVOKED` is a Standard-only disposition for the
+pinned R4 legacy failure. It permanently abandons the job with the tree
+still unverified. A direct 404 describes visibility from the observed
+context. The laboratory showed that a commit can reference a tree despite
+that result. This disposition provides no tree-content verification or
+claim of nonexistence.
+
+Phase C.2 supplies local implementation only. Actual use requires a
+separate operator decision and fresh recovery approval. The command uses
+the existing `--reconcile-pre-ref` entry point, ownership checks, locked
+journal and fixed evidence paths. It has no network or credential step.
+The historical publication approval must already have expired when the
+independent observation is collected.
+
+### Recovery pins and eligibility
+
+| Input | Exact R4 pin |
+| --- | --- |
+| Repository | `TechTradeExpress/Agent-Platform`, node `R_kgDOVZjJPA`, ID `1436076348`, owner `276109898` |
+| Issue | `232`, ID `6812182996`, open |
+| Contract and job | `standard-worker01`, `1fb766159557b3ff4ea35fa5a9153496` |
+| Retained job SHA256 | `f0836d074568db454d4d0803d51fcd15f3d4af545cbc7e51844944f316ec3c3e` |
+| AP-WP/1 SHA256 | `21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a1be8a83281f0ac22` |
+| Expected main and base tree | `7eaed6542b72c9268d92e4e701cc871077f6404c`, `a8f5e761d2ce22a9e53e1d9e0dcc8deae235b500` |
+| Candidate head and root tree | `8829ac073a3f0c5ec266a1c15d0979de3e110a02`, `5182467000bcf11433278da32de5a5dc6a967bef` |
+| Unverified tree | `729ebd084c1ec892f9a568038de12b6a9c4dda52` |
+| Ref | `refs/heads/feature/issue-232-standard-publisher-pilot-r3` |
+| Original 14-event journal SHA256 | `ca23598a04a983f8fa841aebb21f94805e6da5eddd9d4d7c642ed2241ccd2c3d` |
+| Resulting 20-event journal SHA256 | `52c1deacf0c34e8c988e5b2de8725ea80aa74b393ca5148b47fcfdbc64cd064a` |
+| Readable blob control | Base root `README.md`, `3257b5de2dda0a0acba835f462d77b3caa628705` |
+
+| Condition | Admission decision |
+| --- | --- |
+| All pins match, complete prior history passes, and the final six events are legacy claim, mint intent and confirmation, one matching object intent, and revoke intent and confirmation | Eligible for further checks. Recompute the AP-WP/1 graph, check tree membership and canonical Git SHA, and verify exact original prefix and suffix. |
+| Independently preserved R4 failure is digest-bound and matches `UNKNOWN_NEEDS_HUMAN`, object readback, tree kind, pinned OID, HTTP 404 and `unexpected_status` | Eligible only with the operator's attestation to the reviewed historical code path. |
+| Additional object, ref or Draft effect, missing mint or revocation confirmation, later transaction, versioned pending claim, or repeat disposition | Reject. Retain the journal bytes. |
+| Wrong pin, ambiguous POST or readback, missing failure evidence, wrong object kind, or invalid graph | Reject. The journal's UNKNOWN object record alone cannot distinguish the failure classes. |
+| Readable target tree, present commit or ref, matching PR, main drift, wrong Issue state, incomplete control results, or expired observation | Reject. Preserve evidence for renewed operator analysis. |
+| Exact input and approval revalidation under the held lock | Append one terminal record. Verify exact prefix, record, terminal replay, spent ID and resulting digest. |
+
+The historical implementation validated POST status and returned SHA
+before the recorded readback failure. No original creation response bytes
+were retained. Preserve the independently retained historical failure
+record as `/etc/ap-standard-publisher/pre-ref-failure.json`. Its complete
+object is `contract`, `status`, and `failure`. The latter contains exactly
+`http_status`, `kind`, `oid`, `operation`, `reason`, and `stage`. Do not
+substitute a reconstructed receipt or infer creation from UNKNOWN. The
+machine checks the failure document, its approved byte digest and exact
+historical sequence. The operator independently establishes provenance and
+attests to the reviewed code path and unavailable original response.
+
+### Operator read-only collection and version 1 schemas
+
+For a future separately approved recovery, collect evidence independently
+of the publisher and its historical writer token. Use direct HTTPS GETs to
+`api.github.com` with verified TLS, a read-only observation context, bounded
+timeouts and bodies, and redirects disabled. Confirm the repository identity
+and effective visibility for the observation context. Keep exact request
+paths, status lines, response bodies, pagination headers and relevant GitHub
+request IDs under operator custody, excluding authentication material.
+Reject redirects, duplicate JSON keys, partial or malformed results and
+ambiguous authorization. Collect every read within one observation window.
+
+The normalized observation document contains exactly `version` (integer 1),
+`identity`, `observed_at`, `valid_until`, and `reads`. Both times are Unix
+seconds. Use the start of collection for `observed_at` and set
+`valid_until` at most 300 seconds later. The identity object contains exactly
+`repository`, `repo_id`, `repo_node`, `owner_id`, `issue`, `issue_id`,
+`contract`, `job`, `job_sha256`, `candidate_sha256`, `journal_sha256`,
+`ref`, `base`, `head`, `tree`, and `oid`, using the pins above.
+
+The keys of `reads` and their projected values are below. Prepend
+`/repos/TechTradeExpress/Agent-Platform` to each route. Each entry contains
+exactly `route`, integer `status`, `value`, `link` and `complete`.
+Set `link` to null only after verifying no Link header was present. Set
+`complete` to true only after checking the entire bounded response.
+For `pulls`, check the response headers for continuation and the entire
+all-state, exact-head listing. An empty body, an empty partial result or an
+empty page with continuation cannot supply the evidence. Any continuation
+blocks this version of recovery.
+
+| Key | Exact GET suffix | Status and normalized value |
+| --- | --- | --- |
+| `repository` | Empty | 200 with `full_name`, `id`, `node_id`, `owner_id` from `owner.id`, and `default_branch` equal to main |
+| `issue` | `/issues/232` | 200 with `id`, `number`, `state` equal to open |
+| `main` | `/branches/main` | 200 with `sha` from `commit.sha`, and `protected: true` |
+| `ref` | `/git/ref/heads/feature/issue-232-standard-publisher-pilot-r3` | 404 with `{"message":"Not Found"}` |
+| `pulls` | `/pulls?state=all&head=TechTradeExpress:feature/issue-232-standard-publisher-pilot-r3&per_page=2&page=1` | 200 with the complete empty array |
+| `head` | `/git/commits/<candidate head>` | 404 with `{"message":"Not Found"}` |
+| `target_tree` | `/git/trees/<unverified tree>` | 404 with `{"message":"Not Found"}` |
+| `base_commit` | `/git/commits/<base>` | 200 with `sha`, and `tree` from `tree.sha` |
+| `base_tree` | `/git/trees/<base tree>` | 200 with `sha`, explicit `truncated: false`, and complete `tree` entries projected to `path`, `mode`, `type`, `sha` |
+| `control_blob` | `/git/blobs/<control blob>` | 200 with `sha`, `encoding: base64`, and canonical unwrapped base64 `content` |
+
+The verifier reconstructs the base tree from its entries, checks its pinned
+Git SHA and verifies the control blob's bytes by Git SHA. Keep the
+observation within 6 MiB, the exact historical failure within 4 KiB, and the
+approval within 2 KiB. Use the existing root-owned evidence locations and
+safe permission rules. Only a separate, authorized operator can provision
+these inputs.
+
+The approval at `/etc/ap-standard-publisher/pre-ref-approval.json` contains
+exactly `version` (integer 1), `disposition`
+(`PRE_REF_TREE_UNVERIFIED_REVOKED`), `job`, `ref`, `oid`,
+`job_sha256`, `candidate_sha256`, `journal_sha256`, `failure_sha256`,
+`observation_sha256`, `historical_basis`
+(`reviewed_post_validation_original_response_unavailable`), and
+`expires`. Hash the original file bytes, including any newline. Expiry is
+a future Unix time within 300 seconds and no later than `valid_until`.
+The historical publication approval cannot authorize recovery. The recovery
+approval and observation window are rechecked before append.
+
+### Terminal record and trust
+
+The terminal record keeps the approval fields except `expires` and adds
+`phase: ABORTED_RECONCILED`, `approval_sha256`, `prefix_sha256`, `head`,
+and `tree`. Its approval byte digest also binds expiry. The exact original
+20-event journal precedes the one new record. The original intent remains
+UNKNOWN, with no object confirmation, graph marker or completion added.
+
+The spent job ID remains blocked. Only a separately approved fresh job may
+reuse an eligible Issue and ref with the current journal digest and a
+reviewed candidate. Every later Standard publication must pass the Phase
+C.1 graph barrier. Genuine historical completions, historical blob
+dispositions and versioned graph completions retain their rules. A
+partially written journal stays blocked for operator review without
+automatic truncation or repair.
+
+Digest binding verifies consistency relative to trusted operator-approved
+bytes. Normalized observations and the historical code-path attestation
+depend on independent collection and human provenance checks. Local
+replay cannot authenticate arbitrary replacement of both evidence and its
+trusted digests. No real R4 evidence was collected and no actual recovery
+was executed during this implementation.
