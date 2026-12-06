@@ -608,3 +608,55 @@ def test_present_requires_approved_observation_and_existing_checks(evidence, fau
         reads["control_blob" if fault == "control" else fault]["status"] = 500
     with pytest.raises(a.Blocked):
         reconcile(e)
+
+
+def test_production_r4_sha256_pins():
+    assert s.TREE_R4["candidate_sha256"] == (
+        "21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a1be8a83281f0ac22"
+    )
+    for field, value in s.TREE_R4.items():
+        if field.endswith("_sha256"):
+            assert len(value) == 64, field
+            assert set(value) <= set("0123456789abcdef"), field
+
+
+@pytest.fixture(params=[s.TREE_DISPOSITION, s.TREE_PRESENT_DISPOSITION])
+def production_approval(request):
+    now = 1_800_000_000
+    return now, s.tree_pin_fields() | {
+        "candidate_sha256": (
+            "21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a1be8a83281f0ac22"
+        ),
+        "version": 1,
+        "disposition": request.param,
+        "historical_basis": s.HISTORICAL_BASIS,
+        "failure_sha256": s.TREE_R4["present_failure_sha256"],
+        "observation_sha256": "a" * 64,
+        "expires": now + 60,
+    }
+
+
+def test_production_identity_approval(production_approval):
+    now, approval = production_approval
+    assert s.reconciliation_pins(a.encoded(approval), now) == approval
+
+
+@pytest.mark.parametrize(
+    ("field", "malformed"),
+    [
+        (
+            "candidate_sha256",
+            "21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a83281f0ac22",
+        ),
+        ("job_sha256", "1" * 63),
+        ("journal_sha256", "1" * 65),
+        ("failure_sha256", "g" * 64),
+        ("observation_sha256", "A" * 64),
+    ],
+)
+def test_production_rejects_malformed_approval_digests(
+    production_approval, field, malformed
+):
+    now, approval = production_approval
+    with pytest.raises(a.Blocked):
+        s.reconciliation_pins(a.encoded(approval | {field: malformed}), now)

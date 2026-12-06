@@ -52,7 +52,9 @@ TREE_APPROVAL_FIELDS = RECONCILIATION_PINS | {
 TREE_R4 = {
     "job": "1fb766159557b3ff4ea35fa5a9153496",
     "job_sha256": "f0836d074568db454d4d0803d51fcd15f3d4af545cbc7e51844944f316ec3c3e",
-    "candidate_sha256": "21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a83281f0ac22",
+    "candidate_sha256": (
+        "21d82a70aba67d304def22bf6b59827e6068862e8e19bc8a1be8a83281f0ac22"
+    ),
     "journal_sha256": (
         "52c1deacf0c34e8c988e5b2de8725ea80aa74b393ca5148b47fcfdbc64cd064a"
     ),
@@ -1172,7 +1174,6 @@ def reconciliation_pins(raw, now):
             and approval["version"] == TREE_RECOVERY_VERSION
             and approval["historical_basis"] == HISTORICAL_BASIS
             and all(approval[key] == value for key, value in tree_pin_fields().items())
-            and is_digest(approval["failure_sha256"])
         )
         if approval["disposition"] == TREE_PRESENT_DISPOSITION:
             art.need(approval["failure_sha256"] == TREE_R4["present_failure_sha256"])
@@ -1180,7 +1181,13 @@ def reconciliation_pins(raw, now):
         art.need(set(approval) == RECONCILIATION_PINS | {"expires"})
     expires = approval["expires"]
     art.need(type(expires) is int and now < expires <= now + 300)
-    art.need(all(is_digest(approval[field]) for field in RECONCILIATION_PINS))
+    art.need(
+        all(
+            is_digest(value)
+            for key, value in approval.items()
+            if key.endswith("_sha256")
+        )
+    )
     return approval
 
 
