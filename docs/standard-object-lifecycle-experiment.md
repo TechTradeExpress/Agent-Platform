@@ -282,13 +282,20 @@ diagnostic evidence or credential material to the public repository.
 
 ## 7. Confirm revocation and final state, then approve cleanup separately
 
-Only a verified HTTP 204 confirms revocation. A mint response that
-repeats the App JWT or observer token never supplies a writer credential.
-A distinct, recoverable writer token remains eligible for revocation if
-later scope validation fails. A failed or ambiguous revoke, or an
-ambiguous mint with no safe recoverable token, requires operator
-intervention. Preserve the original failure and correlation
-data. Independently investigate outstanding access through the laboratory
+Only a verified HTTP 204 confirms revocation. The runner accepts legacy
+and stateless installation tokens as opaque Bearer values within the same
+header safety and size bounds. It neither decodes claims nor sends the
+retired format override header. See the [GitHub rollout notice](https://github.blog/changelog/2026-10-02-stateless-github-app-installation-tokens-rolled-out/).
+
+A mint response that repeats the App JWT or observer token never supplies
+a writer credential. `mint_token_unrecoverable` means the successful
+mint response yielded no safe, distinct writer token.
+`mint_scope_mismatch` means a distinct token was recovered but the
+returned permissions failed validation. The latter still triggers a
+single revocation attempt. A failed or ambiguous revoke, or an ambiguous
+mint with no safe recoverable token, requires operator intervention.
+Preserve the original failure and correlation data. Independently
+investigate outstanding access through the laboratory
 App's administrative controls and verify the resulting authorization state.
 Do not rerun or treat expiry as confirmed revocation. Remove the local
 JWT and retire the observer credential through the operator's credential

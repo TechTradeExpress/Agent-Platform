@@ -769,7 +769,9 @@ class Session:
         return (
             isinstance(token, str)
             and token not in (self.secrets["app"], self.secrets["observer"])
-            and re.fullmatch(r"[A-Za-z0-9_]{1,8192}", token) is not None
+            # Bound and validate the Bearer header value, leaving the token opaque.
+            and 0 < len(token) <= 8192
+            and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) is not None
         )
 
     def request(
@@ -961,10 +963,8 @@ class Session:
             statuses=(201,),
             payload={"repository_ids": [REPOSITORY["id"]], "permissions": PERMISSIONS},
         )
-        need(
-            "writer" in self.secrets and matches(value, {"permissions": PERMISSIONS}),
-            "mint_scope_mismatch",
-        )
+        need("writer" in self.secrets, "mint_token_unrecoverable")
+        need(matches(value, {"permissions": PERMISSIONS}), "mint_scope_mismatch")
         expires = value.get("expires_at")
         try:
             expiry = datetime.strptime(expires, "%Y-%m-%dT%H:%M:%SZ").replace(

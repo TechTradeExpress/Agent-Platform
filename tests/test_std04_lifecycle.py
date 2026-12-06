@@ -476,21 +476,49 @@ def test_lost_control_stops_independent_trials():
     assert report["budget"]["object"] == report["budget"]["revoke"] == 1
 
 
-def test_invalid_mint_scope_still_revokes_once():
+@pytest.mark.parametrize(
+    "writer",
+    [
+        "ghs_" + "z" * 36,
+        "ghs_0000000_synthetic-"
+        + "x" * 100
+        + ".fixture_"
+        + "y" * 300
+        + ".signature-"
+        + "z" * 71,
+    ],
+    ids=["legacy", "stateless"],
+)
+@pytest.mark.parametrize("scope_mismatch", [False, True])
+def test_minted_token_formats_and_revocation(tmp_path, writer, scope_mismatch):
     f = Fixture()
+    f.writer = writer
+    path = tmp_path / "progress.jsonl"
 
     def wire(method, route, body, secret, timeout, event):
         status, value = f.wire(method, route, body, secret, timeout, event)
-        if route == lab.MINT:
+        if route == lab.MINT and scope_mismatch:
             value["permissions"] = {"contents": "write"}
         return status, value
 
     f.session.wire = wire
-    report = f.run()
-    assert report["failure"]["reason"] == "mint_scope_mismatch"
+    with lab.exclusive(path) as output:
+        f.session.journal = output
+        report = f.run()
+    if scope_mismatch:
+        assert report["failure"]["reason"] == "mint_scope_mismatch"
+        assert report["budget"]["object"] == 0
+    else:
+        assert report["failure"] is None
+        assert report["budget"]["object"] == 6
+    mint = next(event for event in report["events"] if event["route"] == lab.MINT)
+    assert mint["safe_writer_token_recovered"] is True
     assert report["revocation"] == "confirmed"
     assert report["budget"]["revoke"] == 1
-    assert report["budget"]["object"] == 0
+    for secret in (f.writer, f.observer, f.jwt):
+        assert secret not in json.dumps(report)
+        assert secret not in lab.summary(report)
+        assert secret.encode() not in path.read_bytes()
 
 
 def test_unrecoverable_mint_does_not_claim_cleanup():
@@ -518,23 +546,73 @@ def test_restrictive_evidence_files(tmp_path):
         lab.exclusive(path)
 
 
+@pytest.mark.parametrize(
+    "token",
+    [
+        None,
+        123,
+        "",
+        " ",
+        "ghs_a b",
+        "ghs_a\t",
+        "ghs_a\r\nInjected: value",
+        "ghs_a\x00",
+        "ghs_a\x7f",
+        "ghs_a\xa0",
+        "ghs_a,ghs_b",
+        'ghs_a"b',
+        "a" * 8193,
+    ],
+    ids=[
+        "missing",
+        "number",
+        "empty",
+        "space",
+        "embedded-space",
+        "tab",
+        "crlf",
+        "nul",
+        "delete",
+        "unicode-space",
+        "comma",
+        "quote",
+        "oversize",
+    ],
+)
+def test_mint_rejects_malformed_writer_token(token):
+    assert_mint_token_unrecoverable(Fixture(), token)
+
+
 @pytest.mark.parametrize("credential", ["observer", "jwt"])
 def test_mint_must_not_reuse_another_authentication_context(credential):
     f = Fixture()
+    assert_mint_token_unrecoverable(f, getattr(f, credential))
+
+
+def assert_mint_token_unrecoverable(f, token):
 
     def wire(method, route, body, secret, timeout, event):
         assert route != lab.REVOKE
         status, value = f.wire(method, route, body, secret, timeout, event)
         if route == lab.MINT:
-            value["token"] = getattr(f, credential)
+            value["token"] = token
         return status, value
 
     f.session.wire = wire
     report = f.run()
-    assert report["failure"]["reason"] == "mint_scope_mismatch"
+    assert report["failure"]["reason"] == "mint_token_unrecoverable"
+    mint = next(event for event in report["events"] if event["route"] == lab.MINT)
+    assert mint["safe_writer_token_recovered"] is False
     assert report["cleanup_failure"] == "no_safe_writer_token"
     assert report["revocation"] == "uncertain_no_token"
-    assert report["budget"]["object"] == report["budget"]["revoke"] == 0
+    assert report["budget"] == {
+        "read": 8,
+        "object": 0,
+        "mint": 1,
+        "ref": 0,
+        "draft": 0,
+        "revoke": 0,
+    }
 
 
 @pytest.mark.parametrize("cleanup_raises", [False, True])
