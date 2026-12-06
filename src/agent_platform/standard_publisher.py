@@ -803,6 +803,35 @@ class StandardClient(pub.Client):
             and path == self._graph_route()
         )
 
+    def verify_pr_app(self, issue_pr):
+        stage = pub.FailureStage.ATTRIBUTION
+        if type(issue_pr) is not dict:
+            detail = "app_attribution_malformed"
+        elif "performed_via_github_app" not in issue_pr:
+            detail = "app_attribution_missing"
+        else:
+            app = issue_pr["performed_via_github_app"]
+            if app is None:
+                detail = "app_attribution_null"
+            elif (
+                type(app) is not dict
+                or type(app.get("id")) is not int
+                or app["id"] <= 0
+            ):
+                detail = "app_attribution_malformed"
+            elif app["id"] != self.job["app_id"]:
+                raise pub.PublicationFailure(
+                    stage,
+                    pub.FailureReason.CONTENT,
+                    status=200,
+                    detail="app_attribution_mismatch",
+                )
+            else:
+                return
+        raise pub.PublicationFailure(
+            stage, pub.FailureReason.RESPONSE, status=200, detail=detail
+        )
+
     def verify_created_tree(self, oid):
         absent = object()
         with pub.diagnose(pub.FailureStage.READBACK):
@@ -1295,11 +1324,16 @@ def diagnostic(exc):
         "size",
         "body_json",
         "response_schema",
+        "app_attribution_null",
+        "app_attribution_missing",
+        "app_attribution_malformed",
+        "app_attribution_mismatch",
     ):
         result["response_check"] = exc.detail
     operations = {
         pub.FailureStage.MINT: "mint",
         pub.FailureStage.DRAFT: "draft",
+        pub.FailureStage.ATTRIBUTION: "draft",
         pub.FailureStage.REVOKE: "revoke",
     }
     if exc.stage in operations:

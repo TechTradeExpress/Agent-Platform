@@ -351,6 +351,7 @@ class FailureStage(StrEnum):
     GRAPH = "commit_addressed_graph"
     MINT = "token_mint"
     DRAFT = "draft_create"
+    ATTRIBUTION = "pr_app_attribution"
     REVOKE = "token_revoke"
 
 
@@ -751,7 +752,7 @@ class Client:
         art.need(p["body"] == f"Closes #{j['issue']}\n")
         # Actual PR App attribution, not commit author text or Bot-profile guessing.
         issue_pr = self._call("GET", ROOT + f"/issues/{j['pr']}")
-        art.need(issue_pr["performed_via_github_app"]["id"] == j["app_id"])
+        self.verify_pr_app(issue_pr)
         if not native:
             return
         links = self._call(
@@ -775,6 +776,9 @@ class Client:
             and database_id(node["fullDatabaseId"]) == j["issue_id"]
             and node["number"] == j["issue"]
         )
+
+    def verify_pr_app(self, issue_pr):
+        art.need(issue_pr["performed_via_github_app"]["id"] == self.job["app_id"])
 
     def create_object(self, s):
         kind, payload = self.objects[s]

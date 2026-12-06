@@ -654,3 +654,9 @@ The terminal record keeps approval and evidence digests rather than
 private evidence bytes. Automatic live acceptance via a different
 attribution mechanism requires a separate contract. This change has no
 authority to run recovery, resume publication, prepare R6, deploy, or merge.
+
+Future Standard PR verification emits `pr_app_attribution` with a fixed
+response check for null, missing, malformed or positively mismatched App
+attribution. It stops before confirming the Draft. Exact App ID and native
+linkage remain required. The hardened client retains its existing appraisal
+and failure behavior.

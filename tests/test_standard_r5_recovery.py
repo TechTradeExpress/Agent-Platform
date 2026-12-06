@@ -370,3 +370,100 @@ def test_cli_r5_uses_only_offline_inputs(case, monkeypatch, capsys):
         set(reads) == contents.keys()
         and reads.count(str(s.R5_RECOVERY / "approval.json")) == 2
     )
+
+
+@pytest.mark.parametrize(
+    ("response", "reason", "detail"),
+    [
+        ({"performed_via_github_app": None}, "invalid_response", "null"),
+        ({}, "invalid_response", "missing"),
+        ([], "invalid_response", "malformed"),
+        ({"performed_via_github_app": "private text"}, "invalid_response", "malformed"),
+        ({"performed_via_github_app": {"id": True}}, "invalid_response", "malformed"),
+        ({"performed_via_github_app": {}}, "invalid_response", "malformed"),
+        (
+            {"performed_via_github_app": {"id": 9}},
+            "object_content_mismatch",
+            "mismatch",
+        ),
+    ],
+)
+def test_standard_attribution_fails_closed_with_typed_diagnostic(
+    case, monkeypatch, response, reason, detail
+):
+    j = a.decode(case.job)
+    j = s.validate_job(j, j["expires"] - 1) | {"pr": 243}
+    client = s.StandardClient(j, {}, None)
+    pr = {
+        "number": 243,
+        "state": "open",
+        "draft": True,
+        "head": {"repo": {"id": p.REPO_ID}, "ref": j["ref"][11:], "sha": j["head"]},
+        "base": {"repo": {"id": p.REPO_ID}, "ref": "main", "sha": j["base"]},
+        "user": {"id": j["bot_id"], "login": j["bot_login"]},
+        "body": f"Closes #{j['issue']}\n",
+    }
+    calls = []
+
+    def request(method, path, *args):
+        calls.append((method, path))
+        return pr if path.endswith("/pulls/243") else response
+
+    monkeypatch.setattr(client, "_call", request)
+    with pytest.raises(p.PublicationFailure) as error:
+        client.pr(j["head"])
+    assert s.diagnostic(error.value) == {
+        "stage": "pr_app_attribution",
+        "operation": "draft",
+        "reason": reason,
+        "http_status": 200,
+        "response_check": "app_attribution_" + detail,
+    }
+    assert calls == [("GET", p.ROOT + "/pulls/243"), ("GET", p.ROOT + "/issues/243")]
+
+
+@pytest.mark.parametrize("client_class", [p.Client, s.StandardClient])
+def test_exact_app_attribution_still_requires_native_link(
+    client_class, case, monkeypatch
+):
+    j = a.decode(case.job)
+    j = s.validate_job(j, j["expires"] - 1) | {"pr": 243}
+    client = client_class(j, {}, None)
+    pr = {
+        "number": 243,
+        "state": "open",
+        "draft": True,
+        "head": {"repo": {"id": p.REPO_ID}, "ref": j["ref"][11:], "sha": j["head"]},
+        "base": {"repo": {"id": p.REPO_ID}, "ref": "main", "sha": j["base"]},
+        "user": {"id": j["bot_id"], "login": j["bot_login"]},
+        "body": f"Closes #{j['issue']}\n",
+    }
+    nodes = []
+    calls = []
+
+    def request(method, path, *args):
+        calls.append((method, path))
+        if path.endswith("/pulls/243"):
+            return pr
+        if path.endswith("/issues/243"):
+            return {"performed_via_github_app": {"id": j["app_id"]}}
+        assert args[0]["query"] == p.LINKS
+        return {
+            "data": {
+                "repository": {
+                    "pullRequest": {
+                        "closingIssuesReferences": {
+                            "pageInfo": {"hasNextPage": False},
+                            "nodes": nodes,
+                        }
+                    }
+                }
+            }
+        }
+
+    monkeypatch.setattr(client, "_call", request)
+    with pytest.raises(a.Blocked):
+        client.pr(j["head"])
+    nodes.append({"fullDatabaseId": str(j["issue_id"]), "number": j["issue"]})
+    client.pr(j["head"])
+    assert calls.count(("POST", "/graphql")) == 2
