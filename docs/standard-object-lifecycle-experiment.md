@@ -1,94 +1,288 @@
-# STD-04 proposed disposable GitHub experiment
+# STD-04 GitHub object lifecycle experiment
 
-Phase B requires a separate operator approval. This runbook describes an
-experiment for an isolated repository with synthetic content.
+Phase B prepares the standalone runner in `tools/std04_lifecycle.py`. Each
+live execution requires fresh independent operator verification and separate
+approval. The initial approval should cover object-only trials. Phase C,
+Issue #232, and the main merge freeze are outside this experiment.
 
-## Approval and controls
+## 1. Verify the laboratory from WSL
 
-Pin the disposable owner/name, numeric and node IDs, approved visibility,
-seeded protected main SHA and tree, disposable feature ref and any disposable
-issue, writer App and installation identifiers, and independent reader
-identity. Use a separate test App installed on this repository alone, with
-metadata and contents permissions and pull-request write only if the
-optional Draft step is approved. Use an independent repository-scoped
-read-only observer. Store secrets outside the evidence and repository.
-Exclude production credentials, objects, job files and journals. Disable
-workflows and unrelated integrations in the disposable target as part of
-its separately approved setup.
+Use a dedicated WSL Linux user and its Linux filesystem. Use Python 3.11 or
+later, Git, a synchronized clock, and trusted system CA roots. Keep shell
+tracing and TLS key logging off. Review the exact runner revision and run
+the focused offline checks before provisioning credentials.
 
-Prepare the graph locally with Git plumbing and a reproducible manifest
-of kind, canonical bytes, OID, ordered dependencies and API payload hashes.
-Use fixed UTC dates and synthetic identities. Seed a known reachable graph
-on disposable main, and prepare a distinct unique test graph with a new
-blob, a nested tree referring to that blob, a root containing the nested
-tree and an unchanged seed entry, and an unsigned commit over the root
-with the seed commit as its only parent. Independently confirm the
-manifest. Settle the API version, allowed host, peer-selection policy,
-timeouts and response bounds before approval. Snapshot initial ref and
-all-state PR inventory.
+Independently verify these pins using the GitHub UI and read-only GitHub
+API observations. Do this before every proposed live execution.
 
-## Trials
+| Setting | Required value |
+| --- | --- |
+| Repository | `TechTradeExpress/agent-platform-publisher-lab` |
+| Repository ID and node | `1485697669`, `R_kgDOWI3yhQ` |
+| Owner ID | `276109898` |
+| Visibility | Public, with `private: false` |
+| Default branch | `main` |
+| Current main and root tree | `d6baf54b949214b6da059ec95b5ed81f5297926a`, `e81cf98fc58b4585ac6984536a7f374975d7fb44` |
+| App, App ID, installation ID | `tte-agent-publisher-lab`, `6084079`, `189665450` |
+| Installation scope | Selected repositories, with the laboratory as the sole repository |
+| Permissions | Contents write, pull requests write, metadata read |
 
-1. Confirm both readers see the same repository and exact seed commit,
-   tree and blob. Record token scope and expiry as metadata. Check all
-   test OIDs by their exact kind routes before sending a write. If a
-   test OID already exists, record it as a control and prepare a fresh
-   manifest before a separate attempt.
-2. With the disposable writer, send one POST per object in dependency
-   order, then immediately GET its exact OID using the same identity.
-   Check 201, exact SHA, optional Location and independent readback
-   content. Compare with the read-only identity before advancing.
-   Use nonrecursive tree routes and exact ordered entries. On failure,
-   stop writes for that chain. Do not send a containing tree, commit,
-   ref or PR using an unverified dependency.
-3. For an exact-created object whose immediate GET returned 404, use
-   at most three additional GETs per identity at approximately 2, 10
-   and 30 seconds from the first GET. Stop on exact visibility,
-   conflicting content, loss of a known-good read control, auth or
-   rate-limit signals, malformed responses, or scope drift. Maintain
-   the stopped write state even after a later exact GET. Compare against
-   reachable seed controls of each kind with both identities where needed.
-4. Two separately pinned variants may follow with fresh OIDs and the
-   same controls. Compare a larger direct tree approximating the R4
-   shape and an equivalent construction using a verified base tree and
-   explicit overlay in a separate seeded trial. Pin the expected
-   output for each variant and control differences in entry count, size
-   and identity. An alternate diagnostic client may make bounded reads
-   only and must independently pin the same API origin and repository.
-5. On one fully verified chain, and only if separately approved, create
-   one fresh disposable feature ref at the verified commit using
-   create-only semantics. Verify exact ref, commit, nested tree and root
-   again, comparing observations before and after reachability. If the
-   Draft step is approved, verify all-state head PR absence, create one
-   disposable Draft, then check exact head/base, draft state, actor and
-   filtered all-state inventory. Never merge. A failed or uncertain
-   mutation ends the write portion. Only bounded read-only correlation
-   and approved token revocation may follow.
+Confirm the seed contains only synthetic data. Export its exact nonrecursive
+root entries and one regular, synthetic blob directly under the root. Use
+the following seed document shape. Paste only the laboratory seed data.
 
-Approve at most three trials, one POST per object per trial (maximum
-12 object POSTs), one optional ref and one optional Draft POST total,
-and at most 120 reads across all trials. Cap each exchange at five
-seconds and the session at ten minutes. Count preflight, verification
-and cleanup reads against the same budget. Any ambiguity or exhausted
-budget stops the run. Revoke the writer token once and record the
-result even after failure. If revocation cannot be confirmed, retain
-evidence and escalate to the operator. Cleanup of any disposable
-PR/ref, App installation and repository requires an approved cleanup
-step under the pinned disposable identity, with separate readback.
-No cleanup may target production.
+```json
+{
+  "commit": "d6baf54b949214b6da059ec95b5ed81f5297926a",
+  "tree": "e81cf98fc58b4585ac6984536a7f374975d7fb44",
+  "entries": [{"path": "example.txt", "mode": "100644", "type": "blob", "sha": "<actual Git SHA>"}],
+  "blob": "<base64 of actual synthetic seed blob>"
+}
+```
 
-## Evidence per exchange
+Include every direct entry and only the four displayed fields per entry.
+Use wire mode `040000` for directories. The runner independently recomputes
+the root and verifies the blob bytes against a reachable root entry. Seed
+identities are hard pins. A changed seed requires review of the plan and
+runner.
 
-Record trial ID, UTC timestamp and monotonic elapsed time, verified repo
-and actor, method and exact API route, API version, object OID, intended
-canonical content and serialized request SHA256, peer and TLS verification
-outcome, status, relevant header names and safely retained metadata
-including GitHub request ID, Date, Location, Link presence, transfer and
-length fields, cache/date/age signals if present, rate-limit indicators and
-a bounded response-body hash and sanitized summary. Include the exact
-synthetic response fields used for content verification when safe. Record
-read controls, potentially different observation privileges and all
-stop/cleanup decisions. Exclude Authorization, cookies, credentials,
-private keys, live token bodies and raw auth traces. Do not follow
-redirects or Location. A failed provenance or redaction check blocks
-release of the evidence.
+## 2. Verify administrative controls independently
+
+Confirm Actions is disabled and the effective protection for `main`
+enforces administrators. Confirm the effective push restriction lists only
+`su-17`, with no teams or Apps, and that force pushes and branch deletion
+are disabled. Review classic protection and applicable rulesets or bypasses
+together. Confirm the writer App cannot update main. Repository branch
+`protected: true` alone does not establish that. Use the independent
+administrator view to verify installation scope, effective permissions and
+observer token scope. The writer needs no Administration permission.
+
+Retain a local, sanitized administrative evidence snapshot. Have the
+operator verify it and create `operator-evidence.json` with integer
+`checked_at` (current Unix UTC seconds), the SHA256 of the retained snapshot
+as `admin_snapshot_sha256`, integer `observer_id` for the independent
+observer account, and the following pins and assertions.
+
+```json
+{
+  "checked_at": 0,
+  "admin_snapshot_sha256": "<64 lowercase hex characters>",
+  "observer_id": 0,
+  "repository": {
+    "id": 1485697669,
+    "node_id": "R_kgDOWI3yhQ",
+    "full_name": "TechTradeExpress/agent-platform-publisher-lab",
+    "private": false,
+    "visibility": "public",
+    "default_branch": "main"
+  },
+  "owner": 276109898,
+  "app": 6084079,
+  "app_slug": "tte-agent-publisher-lab",
+  "installation": 189665450,
+  "permissions": {"contents": "write", "pull_requests": "write", "metadata": "read"},
+  "seed_commit": "d6baf54b949214b6da059ec95b5ed81f5297926a",
+  "seed_tree": "e81cf98fc58b4585ac6984536a7f374975d7fb44",
+  "controls": {
+    "actions_enabled": false,
+    "main_protected": true,
+    "enforce_admins": true,
+    "main_update_users": ["su-17"],
+    "main_update_teams": [],
+    "main_update_apps": [],
+    "force_push": false,
+    "branch_deletion": false,
+    "classic_protection_effective": true,
+    "installation_only_lab": true,
+    "observer_read_only_lab": true,
+    "seed_synthetic": true
+  }
+}
+```
+
+The runner validates the attestation format, freshness and approval binding.
+The operator is the authority for the attested controls and snapshot
+provenance. Recheck if the administrative state or scope changes. Keep
+the snapshot and attestation private.
+
+## 3. Provision dedicated authentication after approval to proceed
+
+The operator provisions the private key for the pinned laboratory App in
+the separately controlled credential environment. Use that key to sign a
+fresh short-lived App JWT for this App only. The runner accepts the JWT
+and never reads the signing key. Keep the signing key outside the runner
+directory, project, evidence and public repository. Set up a separate
+identity and fine-grained personal access token for the observer,
+restricted to this laboratory with read-only Contents, Pull requests and
+Metadata access. Confirm the token's account ID and scope through the
+operator's independent evidence. The runner checks `GET /user` and uses
+the observer only for reads.
+
+Create `$HOME/.std04-lab` with mode `0700` under the WSL user's real home
+path. Provision the JWT as `writer.jwt` and observer token as
+`observer.token`, each mode `0600`. Use regular files owned by that
+user, with no links and no other credentials in the directory. Provide
+explicit absolute paths at execution. Keep token strings out of shell
+arguments, shell history, terminal output and evidence. Use no production
+credential paths, SSH-agent credentials, GitHub CLI auth state or
+environment tokens. The runner does one scoped installation-token mint,
+verifies the returned permissions and token repository inventory, and
+holds the token in memory for the session.
+
+## 4. Review the offline plan and authorize one run
+
+Run the built-in synthetic fixture without network or credentials.
+
+```sh
+python3 tools/std04_lifecycle.py dry-run
+```
+
+For the proposed live plan, use the actual pinned laboratory seed and a
+new label of 8–24 lowercase letters and digits. Record the full plan
+locally and independently confirm its Git OIDs (for example with
+`git hash-object -t <kind> --stdin` on canonical object bytes). Review
+the request routes, canonical JSON payload hashes, repository/identity
+pins, and both transport modes. Choose a current public GitHub API IPv4
+peer for the fixed-peer arm, with normal system trust for `api.github.com`
+in both arms. The ordinary TLS arm uses the same API and writer identity
+for reads, resolving `api.github.com` normally. It may resolve to the same
+peer, so the two arms do not guarantee distinct routing.
+
+```sh
+python3 tools/std04_lifecycle.py dry-run --seed seed.json --label std04sample > plan.json
+```
+
+Create `approval.json` only after review and explicit operator approval.
+Set `plan_sha256` to the digest from the dry-run wrapper. For
+`evidence_sha256`, hash the parsed operator evidence encoded as UTF-8
+with Python `json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)`
+and no trailing newline. Set `expires` to a future Unix timestamp no
+more than 600 seconds from start and no later than 900 seconds after
+`checked_at`. Operator evidence must be at most 900 seconds old at
+start. The peer and optional effects are approved explicitly in the
+same document.
+
+```json
+{
+  "version": 1,
+  "authorize": "one live STD-04 laboratory run",
+  "plan_sha256": "<digest from dry-run>",
+  "evidence_sha256": "<canonical JSON digest>",
+  "expires": 0,
+  "peer": "<approved public api.github.com IPv4 peer>",
+  "ref": false,
+  "draft": false
+}
+```
+
+Keep both gates false for the first run. A later individually approved
+ref operation may set `ref` true. A Draft operation requires both gates
+and a verified ref in the same run. Retain the approval and approval
+provenance locally. Treat the approval file as the operator's executable
+authorization and protect it from modification by others.
+
+## 5. Execute once and interpret observations
+
+Run in the WSL foreground with a new evidence directory on the Linux
+filesystem. Use the reviewed label and plan. The runner burns the label
+locally before the first exchange. Keep its spend marker regardless of
+the result. The laboratory's initial ref and exact-head all-state pull
+inventory must be clear.
+
+```sh
+python3 tools/std04_lifecycle.py live --seed seed.json --label std04sample \
+  --operator-evidence operator-evidence.json --approval approval.json \
+  --writer-jwt "$HOME/.std04-lab/writer.jwt" \
+  --observer-token "$HOME/.std04-lab/observer.token" \
+  --evidence-dir "$HOME/std04-evidence-std04sample"
+```
+
+The runner first verifies the App, installation, observer identity,
+repository, protected seed main, seed tree and seed blob. It checks all
+planned object OIDs before writes. The per-object probe repeats across the
+fixed-peer writer, fixed-peer observer and ordinary TLS writer. Each
+object POST requires 201 and the locally computed SHA. Immediate GETs
+start with the fixed-peer writer and are followed by the other channels.
+Each 200 must pass exact content verification. Readbacks following a
+404 are scheduled approximately 2, 10 and 30 seconds from the first GET
+on that channel. Exchange latency can delay subsequent observations.
+A channel that returns exact content stops polling. The write chain
+stays stopped even when all delayed reads eventually succeed. Compare
+per-channel events to distinguish mixed visibility, then check the
+reachable controls again on the same channels.
+
+| Trial | Payload |
+| --- | --- |
+| A | New blob, nested tree, root tree and an unsigned commit over the root with the seed as its parent |
+| B | Direct complete tree using only independently verified seed objects, with 125 repeated seed blob references and two seed subtree references under unique synthetic names, plus the seed entries |
+| C | A separate SHA with the same added-entry count and path lengths, using an explicit overlay on the separately verified seed tree |
+
+Compare actual request sizes and payload hashes. B and C preserve the
+same seed contents and differ in new path names and serialization.
+An A visibility failure allows B and C only after seed control rechecks.
+A preexisting planned OID, mismatched SHA or content, lost control,
+unexpected status, malformed response or exhausted budget stops all
+writes. A 404 records the result for that route, identity, transport and
+time. It does not establish noncreation. A correlation across these
+trials cannot establish historical R4 causation by itself.
+
+An optional approved ref is create-only at the verified trial commit.
+The runner rechecks the exact branch and the relevant objects with the
+observer before any separately approved Draft. It verifies the Draft
+actor, state, head and base, and exact-head all-state inventory after
+creation. It does not update main, merge, or delete remote effects.
+
+## 6. Account for requests and preserve evidence
+
+Every attempted GET consumes one of 120 reads, including App and
+installation metadata, observer identity, seed and token scope preflight,
+inventory, probes, delayed checks, optional verification and final state.
+The object-only plan uses 24 preflight GETs, at most 36 per-object probe
+and immediate GETs, up to 27 delayed GETs and 18 seed-control rechecks
+across three stopped chains, and three final GETs. Those maxima total 108
+reads with no optional effects. The optional gates require all trials
+to have immediate visibility, so the delayed and control-recheck GETs
+do not combine with the optional operation budget. Optional work adds
+at most eight GETs while final verification reads main once.
+
+The fixed plan has three trials and at most six object POSTs, below the
+hard cap of twelve. Authentication allows one separate token mint POST.
+Optional approval allows at most one create-only ref POST and one Draft
+POST. Cleanup allows a single writer token DELETE. Every attempted exchange
+consumes budget even if the request times out. The five-second exchange
+cap includes connection, TLS, framing and parsing. The session uses a
+ten-minute monotonic deadline. Normal work stops at 590 seconds to leave
+up to five seconds for revocation and five seconds for local evidence
+preservation. Final safe observation also uses the normal-work deadline.
+A spent exchange is never retried. There is no HTTP fallback, redirect,
+pagination, proxy use or observer write.
+
+The runner creates a private report directory and exclusive mode
+`0600` files. `report.json` includes route, role, time, status, bounded
+transport metadata, expected SHA, request hash, returned SHA where safe,
+verification outcome, stage, budget and revocation result. `summary.txt`
+records the first failure and cleanup status. Only sanitized evidence
+belongs in the review bundle. Compare the report and summary, hash them
+and retain them with the approval, plan and snapshot. Never upload
+diagnostic evidence or credential material to the public repository.
+
+## 7. Confirm revocation and final state, then approve cleanup separately
+
+Only a verified HTTP 204 confirms revocation. A failed, interrupted or
+ambiguous revoke, or an ambiguous mint with no recoverable token, requires
+operator intervention. Preserve the original failure and correlation
+data. Independently investigate outstanding access through the laboratory
+App's administrative controls and verify the resulting authorization state.
+Do not rerun or treat expiry as confirmed revocation. Remove the local
+JWT and retire the observer credential through the operator's credential
+workflow. On a stopped session independently verify main and the exact
+experimental ref and all-state PR state, including uncertainty around
+any optional attempted mutation. Verify main remains at the pinned seed.
+Object-only outcomes may leave unreachable synthetic objects behind.
+
+Any further remote cleanup requires separate approval under the same
+repository and App pins. Independently verify the exact disposable ref
+and PR before closing or deleting either, and read back the final state.
+The experiment has no object deletion operation and no cleanup path to
+production. If the results are inconclusive, retain the evidence and use
+the [decision matrix](standard-object-recovery-proposal.md).
