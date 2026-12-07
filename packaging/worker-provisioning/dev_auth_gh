@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /usr/lib/agent-platform-worker/dev-auth/dev_auth.py gh "$@"

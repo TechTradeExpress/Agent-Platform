@@ -31,7 +31,12 @@ Codex is **acquired by the operator onto their own worker from the official upst
 
 ## Isolation, upgrades and compliance
 
-No remote code from a target Git worktree, Issue text, or Codex output can alter trusted release locks or invoke privileged provisioning. Only an approved operator can run the privileged tool. The execution environment is not assumed isolated merely because the binary is in a VM. The installer itself must avoid shell command injection and TOCTOU/path-race effects. Publishing remains a separate operator-gated one-shot action with each worker's own App signer; source repo merge is human-only.
+No remote code from a target Git worktree, Issue text, or Codex output can alter trusted release locks or invoke privileged provisioning. Only an approved operator can run the privileged tool. The execution environment is not assumed isolated merely because the binary is in a VM. The installer itself must avoid shell command injection and TOCTOU/path-race effects. Product Publisher operations remain separate operator-gated one-shot actions
+with each worker's own App signer. DEV-01 adds an explicitly admitted
+supervised source-development path for native Git/gh, with Worker-only
+packaged credential code and an on-demand installation token. The upstream
+Codex acquisition and runtime restrictions still apply. Source repo merge is
+human-only. See [development candidates](debian-development-candidates.md).
 
 Provisioning may need Internet access; it is **not part of the Debian package lifecycle**, so reproducible `.deb` installs remain offline and deterministic. A future APT feed is independent. For disconnected hosts, supply an operator-downloaded *official* archive as data and validate against the same pin without making it a project-distributed vendor binary.
 

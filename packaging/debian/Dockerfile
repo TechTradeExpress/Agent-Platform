@@ -66,3 +66,9 @@ RUN apt-get update && apt-get --no-install-recommends -y install python3 && \
     printf 'AP-PKG-CI-DISPOSABLE-v1\n' > /ap-package-ci-fixture
 COPY worker_manpage_negative.py /usr/share/ap-tests/
 ENTRYPOINT ["/usr/bin/python3", "-IB", "/usr/share/ap-tests/worker_manpage_negative.py"]
+
+# Real DEV-01 upgrade and install, with synthetic local custody in the container.
+FROM worker-p1 AS development-candidate
+RUN apt-get update && apt-get --no-install-recommends -y install sudo
+COPY dev_auth_lifecycle.sh /opt/ap-tests/
+ENTRYPOINT ["/bin/sh", "/opt/ap-tests/dev_auth_lifecycle.sh"]

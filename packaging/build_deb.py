@@ -21,7 +21,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 CURRENT_REVISION = 8  # Pinned exact-version CI and final rehearsal contract.
 UPGRADE_CANDIDATE_REVISION = 9
-CANDIDATE_REVISIONS = (CURRENT_REVISION, UPGRADE_CANDIDATE_REVISION)
+DEVELOPMENT_REVISION = 10
+CANDIDATE_REVISIONS = (
+    CURRENT_REVISION,
+    UPGRADE_CANDIDATE_REVISION,
+    DEVELOPMENT_REVISION,
+)
 # Historical final -7 must be reconstructed only by its own pinned old recipe.
 HISTORICAL_SOURCES = {7: "0fbc940ae94144f8cc29c9a0fd98afc704f58168"}
 SYNTHETIC_REVISIONS = (3, 4, 5, 6)
@@ -35,6 +40,21 @@ P1_DEPENDENCIES = (
     "python3-cryptography (<< 51), git, ca-certificates, systemd (>= 257), "
     "apparmor (>= 4.1), apparmor-utils, acl, passwd"
 )
+DEV_DEPENDENCIES = P1_DEPENDENCIES + ", gh, sudo"
+
+
+def worker_dependencies(revision):
+    if revision == DEVELOPMENT_REVISION:
+        return DEV_DEPENDENCIES
+    return P1_DEPENDENCIES if revision >= 5 else DEPENDENCIES["worker"]
+
+
+def development_version(commit, serial):
+    if type(serial) is not int or serial < 1:
+        raise ValueError("development_first_parent_count_required")
+    return f"0.1.0-10~dev{serial}+git{commit}"
+
+
 PUBLISHER_UNITS = (
     "ap-worker-publisher",
     "ap-worker-publisher-signer",
@@ -184,7 +204,7 @@ def validate(source, revision=4):
         controls[role] = (
             stanza.replace(
                 "@WORKER_DEPENDS@",
-                P1_DEPENDENCIES if revision >= 5 else DEPENDENCIES["worker"],
+                worker_dependencies(revision),
             )
             + "\n"
         )
@@ -192,9 +212,12 @@ def validate(source, revision=4):
         rb"^agent-platform \(([^)]+)\)", checked_file(source / "debian/changelog"), re.M
     )
     historical = [f"0.1.0-{number}".encode() for number in range(8, 0, -1)]
-    if versions != [b"0.1.0-9", *historical] and (
-        revision == UPGRADE_CANDIDATE_REVISION or versions != historical
-    ):
+    accepted = [[b"0.1.0-10", b"0.1.0-9", *historical]]
+    if revision != DEVELOPMENT_REVISION:
+        accepted.append([b"0.1.0-9", *historical])
+    if revision < UPGRADE_CANDIDATE_REVISION:
+        accepted.append(historical)
+    if versions not in accepted:
         raise ValueError("review_changelog_version_mapping")
     return controls
 
@@ -209,6 +232,7 @@ def build(
     source_tree=None,
     candidate=False,
     ci_final_fixture=False,
+    development_serial=None,
 ):
     """Low-level staging API; fabricated commit pins are permitted only in tests.
 
@@ -228,7 +252,7 @@ def build(
         raise ValueError("source_tree_required")
     if candidate and revision not in CANDIDATE_REVISIONS:
         raise ValueError("unsupported_candidate_revision")
-    if revision == UPGRADE_CANDIDATE_REVISION and not candidate:
+    if revision in (UPGRADE_CANDIDATE_REVISION, DEVELOPMENT_REVISION) and not candidate:
         raise ValueError("upgrade_revision_requires_source_qualified_candidate")
     if (
         revision == CURRENT_REVISION
@@ -238,7 +262,10 @@ def build(
     ):
         raise ValueError("exact_current_version_requires_ci_fixture")
     controls = validate(source, revision)
-    version = f"0.1.0-{revision}" + ("~git" + commit if candidate else "")
+    if revision == DEVELOPMENT_REVISION:
+        version = development_version(commit, development_serial)
+    else:
+        version = f"0.1.0-{revision}" + ("~git" + commit if candidate else "")
     kind = (
         "candidate"
         if candidate
@@ -307,6 +334,14 @@ def _stage_archives(
         or not re.fullmatch("[0-9a-f]{40}", commit)
     ):
         raise ValueError("upgrade_revision_requires_source_qualified_candidate")
+    if revision == DEVELOPMENT_REVISION and (
+        kind != "candidate"
+        or ci_only
+        or not re.fullmatch(
+            rf"0\.1\.0-10~dev[1-9][0-9]*\+git{re.escape(commit)}", version
+        )
+    ):
+        raise ValueError("development_candidate_required")
     final = kind == "final-unreleased"
     if final and (
         archive_writer is _write_deb
@@ -353,6 +388,7 @@ def _stage_archives(
                 )
             metadata = private + "agent_platform-0.1.0.dist-info/"
             p1 = role == "worker" and revision >= 5
+            dev_auth = p1 and revision == DEVELOPMENT_REVISION
             requires = (
                 "Requires-Dist: cryptography>=43.0.0,<51\n"
                 if role == "control" or p1
@@ -378,6 +414,8 @@ if sys.argv[1:] == ["--version"]:
     raise SystemExit(0)
 '''
                 if entry is None:
+                    if dev_auth:
+                        prefix += "DEV_AUTH = True\n"
                     # Standalone dispatcher is the wrapper itself, not a fifth W module.
                     wrapper = (
                         prefix
@@ -409,6 +447,10 @@ if sys.argv[1:] == ["--version"]:
                     if p1
                     else "No provisioning commands are enabled in P0."
                 )
+                if dev_auth and entry is None:
+                    operator_help += (
+                        "\nUse dev-auth for supervised GitHub App authentication."
+                    )
                 manual = f""".TH {command.upper()} 1 "2026-11-14" "Agent Platform 0.1.0"
 .SH NAME
 {command} \\- inert Agent Platform {role} candidate
@@ -472,6 +514,7 @@ Display command help.
             copy("docs/debian-package.md", doc + "README.Debian")
             conffiles = [f"/etc/{package}/package.conf"]
             preinst_data = None
+            prerm_data = None
             if p1:
                 publisher_root = "usr/lib/ap-worker-publisher/agent_platform/"
                 put(stage, publisher_root + "__init__.py", b"")
@@ -576,8 +619,22 @@ Display command help.
                 for path in sorted(evidence):
                     copy("provisioning/" + path, provision + path)
                 copy("docs/worker-provisioning.md", doc + "worker-provisioning.md")
-                # Pure pre-unpack collision guard; no configure/remove service hooks.
                 preinst = copy("packaging/worker-provisioning/preinst")
+                if dev_auth:
+                    for name, installed in (
+                        ("dev_auth.py", "dev_auth.py"),
+                        ("dev_auth_gh", "bin/gh"),
+                        ("dev_auth_worker01", "issue-worker01"),
+                        ("dev_auth_worker02", "issue-worker02"),
+                    ):
+                        copy(
+                            "packaging/worker-provisioning/" + name,
+                            private + "dev-auth/" + installed,
+                            0o755,
+                        )
+                    prerm_data = copy("packaging/worker-provisioning/dev_auth_prerm")
+                    guard = copy("packaging/worker-provisioning/dev_auth_preinst")
+                    preinst = preinst.removesuffix(b"exit 0\n") + guard
                 owned = sorted(
                     "/" + str(p.relative_to(stage))
                     for p in stage.rglob("*")
@@ -587,6 +644,7 @@ Display command help.
                             "usr/lib/ap-worker-publisher/",
                             "usr/libexec/ap-worker-publisher",
                             "usr/lib/agent-platform-worker/provisioning/",
+                            "usr/lib/agent-platform-worker/dev-auth/",
                             "usr/lib/systemd/system/ap-worker-publisher",
                             "etc/apparmor.d/ap-worker-publisher",
                         )
@@ -629,7 +687,9 @@ Display command help.
                 "source_commit": commit,
                 "source_date_epoch": epoch,
                 "modules": sorted(MODULES[role]),
-                "dependencies": P1_DEPENDENCIES if p1 else DEPENDENCIES[role],
+                "dependencies": worker_dependencies(revision)
+                if p1
+                else DEPENDENCIES[role],
                 "inputs": inputs,
                 "synthetic_baseline": revision == 3,
             }
@@ -648,6 +708,8 @@ Display command help.
                     "codex_upstream.py",
                     "worker_doctor.py",
                 ]
+            if dev_auth:
+                provenance["operator_tools"].append("dev_auth.py")
             put(stage, doc + "build.json", encoded(provenance))
             manifest_path = doc + "manifest.json"
             inventory = [
@@ -681,6 +743,8 @@ Display command help.
             size = sum(p.stat().st_size for p in stage.rglob("*") if p.is_file())
             if preinst_data is not None:
                 put(stage, "DEBIAN/preinst", preinst_data, 0o755)
+            if prerm_data is not None:
+                put(stage, "DEBIAN/prerm", prerm_data, 0o755)
             put(
                 stage,
                 "DEBIAN/control",
@@ -707,7 +771,12 @@ Display command help.
                     path.chmod(0o755)
                 os.utime(path, (epoch, epoch))
             suffix = "pkg13-fixture" if final else "deb"
-            artifact = output / f"{package}_{version}_amd64.{suffix}"
+            filename_version = (
+                version.replace("~", "-").replace("+", "-")
+                if revision == DEVELOPMENT_REVISION
+                else version
+            )
+            artifact = output / f"{package}_{filename_version}_amd64.{suffix}"
             archive_writer(stage, artifact, epoch)
             if final and not artifact.read_bytes().startswith(
                 b"AP-PKG13-SYNTHETIC-NOT-DEB/1\n"
@@ -737,10 +806,15 @@ Display command help.
                 }
             )
         )
+    checksum_files = list(artifacts.values())
+    if revision == DEVELOPMENT_REVISION:
+        checksum_files.extend(
+            output / f"agent-platform-{role}.provenance.json" for role in artifacts
+        )
     (output / "SHA256SUMS").write_text(
         "".join(
             f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n"
-            for p in artifacts.values()
+            for p in checksum_files
         )
     )
     return artifacts
@@ -849,6 +923,11 @@ def main():
                 args.revision in CANDIDATE_REVISIONS and not args.ci_final_fixture
             ),
             ci_final_fixture=args.ci_final_fixture,
+            development_serial=(
+                int(source_git("rev-list", "--first-parent", "--count", commit))
+                if args.revision == DEVELOPMENT_REVISION
+                else None
+            ),
         )
 
 

@@ -1,0 +1,32 @@
+# This tree is separate from the revision 9 closed provisioning inventory.
+for dir in /usr/lib/agent-platform-worker/dev-auth /usr/lib/agent-platform-worker/dev-auth/bin; do
+    test ! -L "$dir" || fail
+    if test -e "$dir"; then
+        test -d "$dir" || fail
+        test "$(stat -c '%u:%g:%a' "$dir")" = 0:0:755 || fail
+        owner=$(dpkg-query -S "$dir" 2>/dev/null) || fail
+        test "$owner" = "agent-platform-worker: $dir" || fail
+    fi
+done
+if test -d /usr/lib/agent-platform-worker/dev-auth; then
+    timeout 10 find /usr/lib/agent-platform-worker/dev-auth -exec /bin/sh -c '
+        for entry do
+            case "$entry" in
+                /usr/lib/agent-platform-worker/dev-auth|/usr/lib/agent-platform-worker/dev-auth/bin|/usr/lib/agent-platform-worker/dev-auth/dev_auth.py|/usr/lib/agent-platform-worker/dev-auth/bin/gh) ;;
+                /usr/lib/agent-platform-worker/dev-auth/issue-worker01|/usr/lib/agent-platform-worker/dev-auth/issue-worker02) ;;
+                *) exit 1 ;;
+            esac
+        done
+    ' sh {} + || fail
+fi
+# A previous DEV-01 version may retain its explicitly admitted grant.
+# On first installation or migration from older packages reject every orphan
+# grant or pre-existing staging path before the issuer can become executable.
+if test "${1-}" = upgrade && dpkg --compare-versions "${2-}" ge '0.1.0-10~'; then
+    /usr/lib/agent-platform-worker/dev-auth/dev_auth.py package-check || fail
+else
+    for path in /etc/sudoers.d/agent-platform-dev-auth /etc/sudoers.d/.agent-platform-dev-auth.pending; do
+        if test -e "$path" || test -L "$path"; then fail; fi
+    done
+fi
+exit 0

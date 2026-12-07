@@ -25,6 +25,16 @@ STEPS = WORKFLOW["jobs"]["lifecycle"]["steps"]
 LABELS = [model.step_label(step) for step in STEPS]
 CHECKOUT, VERIFY = LABELS[:2]
 GATE = "steps.verify_checkout.outcome == 'success'"
+DEV_BUILD = "Build, reproduce and exercise exact development candidate archives"
+DEV_UPLOAD = "Upload installable development candidates"
+DEV_GATES = {
+    DEV_BUILD: "success() && " + GATE,
+    DEV_UPLOAD: (
+        "success() && "
+        + GATE
+        + " && github.event_name == 'push' && github.ref == 'refs/heads/main'"
+    ),
+}
 # Status check of every later step before CI-01 (base 7b5f050), kept unchanged.
 LEGACY = {
     "Build isolated tool and dependency images": "success()",
@@ -49,6 +59,7 @@ def ungated():
     return [
         {**step, "if": "${{ " + LEGACY[label] + " }}"} if label in LEGACY else step
         for step, label in zip(STEPS, LABELS, strict=True)
+        if label not in DEV_GATES
     ]
 
 
@@ -69,9 +80,13 @@ def test_verification_has_a_stable_id_and_gates_every_later_step():
     assert [step.get("id") for step in STEPS].count("verify_checkout") == 1
     assert "if" not in STEPS[0]
     # Every later step is classified; a new step must declare its gate here.
-    assert LABELS[2:] == list(LEGACY)
+    assert [label for label in LABELS[2:] if label not in DEV_GATES] == list(LEGACY)
+    assert LABELS[-3:] == [DEV_BUILD, "actions/upload-artifact", DEV_UPLOAD]
     for step, label in zip(STEPS[2:], LABELS[2:], strict=True):
-        assert step["if"] == "${{ " + LEGACY[label] + " && " + GATE + " }}", label
+        expected = (
+            DEV_GATES[label] if label in DEV_GATES else LEGACY[label] + " && " + GATE
+        )
+        assert step["if"] == "${{ " + expected + " }}", label
         assert "continue-on-error" not in step
 
 
@@ -90,7 +105,11 @@ def test_rejected_skipped_or_cancelled_verification_runs_nothing_later():
 
 @pytest.mark.parametrize("failed", list(LEGACY))
 def test_later_failure_of_a_verified_checkout_keeps_previous_behavior(failed):
-    gated = model.run_steps(STEPS, fail={failed})
+    gated = [
+        label
+        for label in model.run_steps(STEPS, fail={failed})
+        if label not in DEV_GATES
+    ]
     assert gated == model.run_steps(ungated(), fail={failed})
     assert set(DIAGNOSTICS) <= set(gated)
     assert gated[-2:] == DIAGNOSTICS[-2:]  # inspection, then upload
@@ -98,7 +117,11 @@ def test_later_failure_of_a_verified_checkout_keeps_previous_behavior(failed):
 
 @pytest.mark.parametrize("cancelled", list(LEGACY))
 def test_cancellation_after_verification_keeps_previous_behavior(cancelled):
-    gated = model.run_steps(STEPS, cancel=cancelled)
+    gated = [
+        label
+        for label in model.run_steps(STEPS, cancel=cancelled)
+        if label not in DEV_GATES
+    ]
     assert gated == model.run_steps(ungated(), cancel=cancelled)
     after = gated[gated.index(cancelled) + 1 :]
     assert all(LEGACY[label] == "always()" for label in after)
@@ -106,6 +129,27 @@ def test_cancellation_after_verification_keeps_previous_behavior(cancelled):
 
 def test_successful_run_executes_every_step():
     assert model.run_steps(STEPS) == LABELS
+
+
+@pytest.mark.parametrize(
+    ("event", "ref"),
+    [
+        ("pull_request", "refs/pull/42/merge"),
+        ("push", "refs/heads/feature/dev"),
+        ("workflow_dispatch", "refs/heads/main"),
+        ("push", "refs/tags/example"),
+    ],
+)
+def test_candidate_build_stays_available_but_upload_requires_main_push(event, ref):
+    labels = model.run_steps(STEPS, event=event, ref=ref)
+    assert DEV_BUILD in labels and DEV_UPLOAD not in labels
+    assert "actions/upload-artifact" in labels
+
+
+@pytest.mark.parametrize("failed", [DEV_BUILD, "actions/upload-artifact"])
+def test_failed_build_or_evidence_upload_prevents_candidate_upload(failed):
+    labels = model.run_steps(STEPS, fail={failed})
+    assert "actions/upload-artifact" in labels and DEV_UPLOAD not in labels
 
 
 def steps(*conditions, tolerant=False):

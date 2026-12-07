@@ -1,0 +1,3 @@
+#!/bin/sh
+test "$#" -eq 0 || exit 1
+exec /usr/lib/agent-platform-worker/dev-auth/dev_auth.py issue worker01

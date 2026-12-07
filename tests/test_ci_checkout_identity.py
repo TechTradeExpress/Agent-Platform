@@ -304,8 +304,8 @@ def test_workflow_checks_out_the_default_ref_and_verifies_before_any_build():
 
 
 def test_package_source_commit_must_equal_the_verified_checkout():
-    assert WORKFLOW.count("source_sha=$(git rev-parse HEAD)") == 2
-    assert WORKFLOW.count('test "$source_sha" = "$AP_VERIFIED_CHECKOUT_SHA"') == 2
+    assert WORKFLOW.count("source_sha=$(git rev-parse HEAD)") == 3
+    assert WORKFLOW.count('test "$source_sha" = "$AP_VERIFIED_CHECKOUT_SHA"') == 3
     for line in re.findall(r"--source-commit \"?\$source_sha\"?", WORKFLOW):
         assert "source_sha" in line
     assert "--source-commit" in WORKFLOW and "--final-version" not in WORKFLOW
