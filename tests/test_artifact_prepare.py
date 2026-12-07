@@ -1,4 +1,6 @@
+import json
 import os
+import stat
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -122,7 +124,13 @@ def test_review_prepare_activate_declare_and_verify(lab):
     assert lab.current.read_bytes() == lab.prior
     with pytest.raises(ValueError, match="not enrolled"):
         lab.run(action="ready")
-    assert lab.activate(prepared) == "ENROLLED"
+    transported = json.loads(json.dumps(prepared, sort_keys=True))
+    assert tuple(transported["plan"]["mapping"]) != tuple(prepared["plan"]["mapping"])
+    assert preparation.plan_digest(transported["plan"]) == prepared["plan_sha256"]
+    assert lab.activate(transported) == "ENROLLED"
+    assert (
+        operator.sha(lab.current.read_bytes()) == preview["plan"]["new_policy_sha256"]
+    )
     assert (
         lab.admin / f".art09-{prepared['plan_sha256']}.previous"
     ).read_bytes() == lab.prior
@@ -238,6 +246,49 @@ def test_unsafe_staging_parent(lab, kind, monkeypatch):
     with pytest.raises((OSError, ValueError)):
         lab.run()
     assert not lab.worktree.exists()
+
+
+def test_candidate_mapping_order_leaves_existing_rows_and_enrollment_exact(lab):
+    mapping = lab.run()["plan"]["mapping"]
+    old = dict(reversed(list(lab.old_row.items())))
+    prior = remote.encode("tasks", [old])
+    expected = remote.encode("tasks", [old, mapping])
+    reordered = dict(reversed(list(mapping.items())))
+    assert preparation.candidate_policy(prior, mapping) == expected
+    assert preparation.candidate_policy(prior, reordered) == expected
+    enrolled = b"  " + expected + b"\n"
+    assert preparation.candidate_policy(enrolled, reordered) == enrolled
+
+
+@pytest.mark.parametrize("change", ["extra", "missing", "invalid"])
+def test_candidate_rejects_invalid_mapping_before_constructing_row(lab, change):
+    mapping = lab.run()["plan"]["mapping"]
+    if change == "extra":
+        mapping["extra"] = "value"
+    elif change == "missing":
+        del mapping["host"]
+    else:
+        mapping["task"] = "../issue-42"
+    with pytest.raises(ValueError, match="Invalid worker task policy"):
+        preparation.candidate_policy(lab.prior, mapping)
+
+
+def test_real_git_worktree_is_private_with_inherited_group_write(lab):
+    preview = lab.run()
+    original = os.umask(0o002)
+    try:
+        prepared = lab.run(
+            action="prepare", approval=preview["plan_sha256"], quiescent=True
+        )
+    finally:
+        inherited = os.umask(original)
+
+    assert inherited == 0o002
+    assert prepared["prepared"]
+    assert stat.S_IMODE(lab.worktree.stat().st_mode) == 0o700
+    assert stat.S_IMODE((lab.worktree / ".git").stat().st_mode) == 0o600
+    assert stat.S_IMODE(lab.staging.stat().st_mode) == 0o700
+    assert lab.current.read_bytes() == lab.prior
 
 
 def test_partial_preparation_is_preserved(lab):

@@ -59,9 +59,15 @@ and export callers stopped throughout the operation. Never initialize or clear
 state to pass the check.
 
 ```sh
-python3 -m agent_platform.artifact_prepare prepare-task lab demo issue-42 "$commit" "$tree"
-python3 -m agent_platform.artifact_prepare prepare-task lab demo issue-42 "$commit" "$tree" \
-  --approve-sha256 "$reviewed_plan_sha256" --quiescent
+(
+  umask 077
+  python3 -m agent_platform.artifact_prepare prepare-task lab demo issue-42 "$commit" "$tree"
+)
+(
+  umask 077
+  python3 -m agent_platform.artifact_prepare prepare-task lab demo issue-42 "$commit" "$tree" \
+    --approve-sha256 "$reviewed_plan_sha256" --quiescent
+)
 ```
 
 Preview prints a versioned plan and its SHA256 over UTF-8 compact JSON with
@@ -71,8 +77,12 @@ branch and paths, and exact old and new policy digests. The branch is
 `feature/<task>-<project>` and the task is the single child name in each
 configured parent. The operator reviews those values, approves that exact
 digest and attests to quiescence. Producer preparation creates the staging
-directory and Git worktree. It verifies any exact, clean registered worktree
-instead of adopting a branch or moving a checkout. An enrolled task with
+directory and Git worktree. The reviewed launcher uses a subshell with
+`umask 077`. The Git worktree creation subprocess also uses `077`, so a
+permissive inherited mask cannot make the worktree or its `.git` file
+group-writable. The caller’s mask is preserved. The coordinator verifies
+any exact, clean registered worktree without adopting a branch or moving a
+checkout. An enrolled task with
 missing local preparation blocks. An existing partial or conflicting task
 blocks, as does pre-existing staged data for an unenrolled task. The coordinator
 checks default-plan absence under the managed-state guard at entry, before
@@ -97,7 +107,12 @@ The administrator does not run Git on a producer checkout as root.
 
 The activation contract checks the approved old policy digest, derives the
 candidate with the existing ART-04 parser and exact task-row constraints,
-checks the new digest and verifies the prepared directory ownership. It
+checks the new digest and verifies the prepared directory ownership.
+A new row is serialized in `host`, `project`, `task`, `staging_root` order
+after exact-schema validation. A sorted JSON round trip of the approved
+plan therefore yields the same candidate bytes. Existing row order and
+field order are preserved, and an exact existing enrollment returns the
+original policy bytes. It
 preserves the original policy bytes in a private, exclusive evidence file
 and stages the candidate on the same filesystem. It preserves policy mode
 and group, fsyncs, rechecks the old bytes and identity, replaces atomically,
@@ -166,3 +181,27 @@ review for activation. If distribution becomes necessary, review a
 versioned extension for this source coordinator in the operator inventory
 and any fixed, bounded interfaces separately. No new producer permissions
 or general privileged remote executor are needed for the source contract.
+
+## WSL operator integration boundary
+
+Use the existing fixed host/project and repository mapping for an
+operator-controlled handoff. WSL can review the preview plan and its
+digests, carry the reviewed plan for separate administrator approval,
+and receive the fresh readiness result and producer declaration. These
+are separate, human-approved steps using the local producer and existing
+trusted administrator primitives.
+
+A combined WSL launcher would need a reviewed way to verify the actual
+workstation’s quiescent discovery state and receive the active policy
+snapshot, plus a fixed administrator entry point using reviewed code under
+administrator custody. The administrator must use the exact reviewed
+runtime and must never import producer-writable modules. The current
+coordinator sees only local evidence
+copies. The existing export transport does not provide preparation or
+activation authority, and activation currently accepts an administrator
+directory descriptor with explicit human attestation. Keep those
+boundaries until a separately reviewed integration can bind the live
+workstation state, exact runtime and repository pins, and distinct
+producer and administrator approvals. Use fresh snapshots and recheck
+digests before preparation, activation and readiness. Preserve partial
+state and the exact prior policy for inspection.
