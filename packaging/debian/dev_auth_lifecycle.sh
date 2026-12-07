@@ -17,13 +17,15 @@ issuer=/usr/lib/agent-platform-worker/dev-auth/issue-worker01
 other_issuer=/usr/lib/agent-platform-worker/dev-auth/issue-worker02
 key=/etc/ap-standard-publisher/private/worker01.pem
 
-apt-get -o Dpkg::Options::=--force-confold --no-download --no-install-recommends -y install "$control"
+# APT needs its acquire phase to resolve local archive paths. Dependencies are
+# preinstalled and the container runs with --network none.
+apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$control"
 agent-platform-control --version
 test ! -e "$tool"
 test ! -e "$rule"
 dpkg --purge agent-platform-control
 
-apt-get -o Dpkg::Options::=--force-confold --no-download --no-install-recommends -y install "$baseline"
+apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$baseline"
 if command -v agent-platform-control; then exit 1; fi
 printf '\n# intentional operator edit\n' >> /etc/agent-platform-worker/package.conf
 install -d -o root -g ap-publisher -m 0750 /etc/ap-standard-publisher
@@ -44,7 +46,7 @@ runuser -u ap-publisher -- test -r "$key"
 install -d /var/lib/ap-standard-publisher
 printf 'synthetic retained state\n' > /var/lib/ap-standard-publisher/journal
 sha256sum /etc/agent-platform-worker/package.conf "$key" /var/lib/ap-standard-publisher/journal > /tmp/before
-apt-get -o Dpkg::Options::=--force-confold --no-download --no-install-recommends -y install "$worker"
+apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$worker"
 test -x "$tool"
 test ! -e "$rule"
 diagnostic=$(agent-platform-worker dev-auth check --worker worker01)
@@ -97,19 +99,19 @@ PYFIXTURE
 before=$(stat -c '%i:%Y:%u:%g:%a' "$rule")
 test "$(agent-platform-worker dev-auth provision --worker worker01 --approve)" = ENABLED
 test "$before" = "$(stat -c '%i:%Y:%u:%g:%a' "$rule")"
-apt-get -o Dpkg::Options::=--force-confold --no-download --no-install-recommends -y --reinstall install "$worker"
+apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y --reinstall install "$worker"
 test "$before" = "$(stat -c '%i:%Y:%u:%g:%a' "$rule")"
 sha256sum --check /tmp/before
 agent-platform-worker dev-auth disable --approve
 test ! -e "$rule"
 if sudo -n -l -U agentdev -u ap-publisher -- "$issuer"; then exit 1; fi
 agent-platform-worker dev-auth provision --worker worker01 --approve
-apt-get -o Dpkg::Options::=--force-confold --no-download --no-install-recommends -y --allow-downgrades install "$baseline"
+apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y --allow-downgrades install "$baseline"
 test ! -e "$rule"
 test ! -e "$tool"
 sha256sum --check /tmp/before
 
-apt-get -o Dpkg::Options::=--force-confold --no-download --no-install-recommends -y install "$worker"
+apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$worker"
 test ! -e "$rule"
 agent-platform-worker dev-auth provision --worker worker01 --approve
 dpkg --remove agent-platform-worker
@@ -118,7 +120,7 @@ test ! -e "$tool"
 dpkg --purge agent-platform-worker
 test -f "$key"
 test -f /var/lib/ap-standard-publisher/journal
-apt-get -o Dpkg::Options::=--force-confold --no-download --no-install-recommends -y install "$worker"
+apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$worker"
 test -x "$tool"
 test ! -e "$rule"
 dpkg --purge agent-platform-worker
