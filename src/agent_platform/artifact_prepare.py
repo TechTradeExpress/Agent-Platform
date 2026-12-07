@@ -83,7 +83,8 @@ def candidate_policy(raw, mapping):
             raise ValueError("Conflicting enrollment requires separate review")
         return raw
     rows = remote.envelope(raw, "tasks", remote.PLAN_COUNT)
-    candidate = remote.encode("tasks", [*rows, mapping])
+    row = {key: mapping[key] for key in ("host", "project", "task", "staging_root")}
+    candidate = remote.encode("tasks", [*rows, row])
     remote.policy(candidate)
     return candidate
 
@@ -111,6 +112,7 @@ def git(path, *args):
         capture_output=True,
         timeout=60,
         check=False,
+        umask=0o077 if args[:2] == ("worktree", "add") else -1,
         env={
             "PATH": "/usr/bin:/bin",
             "LC_ALL": "C",
