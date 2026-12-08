@@ -17,6 +17,19 @@ issuer=/usr/lib/agent-platform-worker/dev-auth/issue-worker01
 other_issuer=/usr/lib/agent-platform-worker/dev-auth/issue-worker02
 key=/etc/ap-standard-publisher/private/worker01.pem
 
+assert_control_absent() {
+    # The Control CLI ran before purge. Dash can retain its path in the hash.
+    hash -r
+    if command -v agent-platform-control; then exit 1; fi
+    test ! -e /usr/bin/agent-platform-control
+    test ! -L /usr/bin/agent-platform-control
+    if status=$(dpkg-query -W -f='${db:Status-Status}' agent-platform-control 2>/dev/null); then
+        test "$status" = not-installed
+    else
+        test "$?" -eq 1
+    fi
+}
+
 # APT needs its acquire phase to resolve local archive paths. Dependencies are
 # preinstalled and the container runs with --network none.
 apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$control"
@@ -26,7 +39,7 @@ test ! -e "$rule"
 dpkg --purge agent-platform-control
 
 apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$baseline"
-if command -v agent-platform-control; then exit 1; fi
+assert_control_absent
 printf '\n# intentional operator edit\n' >> /etc/agent-platform-worker/package.conf
 install -d -o root -g ap-publisher -m 0750 /etc/ap-standard-publisher
 install -d -o ap-publisher -g ap-publisher -m 0700 /etc/ap-standard-publisher/private
@@ -47,6 +60,7 @@ install -d /var/lib/ap-standard-publisher
 printf 'synthetic retained state\n' > /var/lib/ap-standard-publisher/journal
 sha256sum /etc/agent-platform-worker/package.conf "$key" /var/lib/ap-standard-publisher/journal > /tmp/before
 apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$worker"
+assert_control_absent
 test -x "$tool"
 test ! -e "$rule"
 diagnostic=$(agent-platform-worker dev-auth check --worker worker01)
@@ -121,6 +135,7 @@ dpkg --purge agent-platform-worker
 test -f "$key"
 test -f /var/lib/ap-standard-publisher/journal
 apt-get -o Dpkg::Options::=--force-confold --no-install-recommends -y install "$worker"
+assert_control_absent
 test -x "$tool"
 test ! -e "$rule"
 dpkg --purge agent-platform-worker

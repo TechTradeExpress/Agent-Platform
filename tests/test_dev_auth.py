@@ -393,3 +393,31 @@ def test_trusted_codex_rejects_user_copy_and_unsafe_target(tmp_path, monkeypatch
         release.chmod(0o700)
         with pytest.raises(auth.Blocked, match="unsafe_codex"):
             auth.trusted_codex(entry)
+
+
+def test_worker_role_check_clears_dash_cache(tmp_path):
+    control = tmp_path / "agent-platform-control"
+    control.write_text("#!/bin/sh\nexit 0\n")
+    control.chmod(0o700)
+    (tmp_path / "status").touch()
+    lifecycle = (ROOT / "packaging/debian/dev_auth_lifecycle.sh").read_text()
+    helper = lifecycle.split("assert_control_absent() {", 1)[1].split("\n}", 1)[0]
+    script = (
+        "assert_control_absent() {"
+        + helper.replace("/usr/bin/agent-platform-control", '"$CONTROL_PROBE"')
+        + "\n}\n"
+        "agent-platform-control\n"
+        '/usr/bin/rm -- "$CONTROL_PROBE"\n'
+        'test "$(command -v agent-platform-control)" = "$CONTROL_PROBE"\n'
+        "assert_control_absent\n"
+    )
+    subprocess.run(
+        ["/bin/dash", "-ec", script],
+        env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin",
+            "CONTROL_PROBE": str(control),
+            "DPKG_ADMINDIR": str(tmp_path),
+        },
+        check=True,
+        timeout=10,
+    )
