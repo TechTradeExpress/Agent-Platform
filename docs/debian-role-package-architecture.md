@@ -388,8 +388,18 @@ source/operator pins, not current authenticated identity proof. Only root owns
 original keys; only distinct confined `ap-publisher-signer` receives a managed
 copy. Publisher receives a job-bound short-lived JWT through a separate unit
 credential mount and holds the scoped installation token in memory. Neither
-`agentdev`/Codex nor its checkout gets keys, tokens, signer handles or journal
-write access. No shared worker home/credentials or copied job approval.
+`agentdev`/Codex nor its checkout gets Publisher keys, tokens, signer handles
+or journal write access.
+
+DEV-01 adds a separate supervised source-development exception for
+short-lived installation tokens from the host's App. The checkout receives
+no private key or JWT, and Publisher/runtime custody remains unchanged.
+Revision 10's Worker-only inventory adds
+`/usr/lib/agent-platform-worker/dev-auth/dev_auth.py` and its two fixed worker issuer launchers and
+`bin/gh` entry point, a conditional prerm cleanup
+hook and a pre-unpack guard. Provisioning can add one managed sudoers grant.
+The Worker dependency list adds gh and sudo. See
+[development candidates](debian-development-candidates.md). No shared worker home/credentials or copied job approval.
 
 Artifact export is credential-free and bounded; the operator transfers verified
 content-addressed bytes into root-controlled intake. Publisher never opens the

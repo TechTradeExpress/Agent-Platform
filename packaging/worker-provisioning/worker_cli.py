@@ -4,6 +4,9 @@
 import argparse
 import json
 import os
+import sys
+
+DEV_AUTH = globals().get("DEV_AUTH", False)
 
 
 def main():
@@ -26,6 +29,11 @@ def main():
     codex.add_argument("--archive")
     codex.add_argument("--operator-path", required=True)
     codex.add_argument("--upgrade", action="store_true")
+    if DEV_AUTH:
+        commands.add_parser("dev-auth", help="supervised GitHub App credentials")
+        if sys.argv[1:2] == ["dev-auth"]:
+            script = "/usr/lib/agent-platform-worker/dev-auth/dev_auth.py"
+            os.execv(script, [script, *sys.argv[2:]])
     args = parser.parse_args()
     if args.command == "doctor" and args.issue is None:
         if args.trusted_actor or args.resume:

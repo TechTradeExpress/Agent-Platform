@@ -1,3 +1,11 @@
+agent-platform (0.1.0-10) trixie; urgency=medium
+
+  * DEV-01: installable development candidates for both roles.
+  * Add explicitly admitted supervised GitHub App authentication to Worker.
+  * Keep final release generation separately gated.
+
+ -- TechTradeExpress <maintainers@techtradeexpress.com>  Mon, 07 Dec 2026 00:00:00 +0000
+
 agent-platform (0.1.0-9) trixie; urgency=medium
 
   * PKG-19: source-qualified candidates for the frozen Worker P1 upgrade.

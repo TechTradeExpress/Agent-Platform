@@ -1,0 +1,73 @@
+name: Promote Debian development candidate
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful Debian package workflow run ID
+        required: true
+      ci_run_id:
+        description: Successful canonical CI workflow push run ID for the same source
+        required: true
+      source_sha:
+        description: Approved full main commit SHA
+        required: true
+      source_tree:
+        description: Approved full source tree SHA
+        required: true
+      checksum_digest:
+        description: Approved SHA256 of the candidate SHA256SUMS file
+        required: true
+permissions: {}
+concurrency:
+  group: debian-development-promotion
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    if: github.repository == 'TechTradeExpress/Agent-Platform' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: debian-development-promotion
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: Verify both approved main workflow runs and promote its exact artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          CI_RUN_ID: ${{ inputs.ci_run_id }}
+          SOURCE: ${{ inputs.source_sha }}
+          TREE: ${{ inputs.source_tree }}
+          CHECKSUM: ${{ inputs.checksum_digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$GITHUB_REF" = refs/heads/main
+          test "$GITHUB_REPOSITORY" = TechTradeExpress/Agent-Platform
+          [[ $RUN_ID =~ ^[1-9][0-9]*$ && $CI_RUN_ID =~ ^[1-9][0-9]*$ ]]
+          [[ $SOURCE =~ ^[a-f0-9]{40}$ && $TREE =~ ^[a-f0-9]{40}$ && $CHECKSUM =~ ^[a-f0-9]{64}$ ]]
+          repo=$GITHUB_REPOSITORY
+          workflow_id=$(gh api "repos/$repo/actions/workflows/debian-package.yml" --jq .id)
+          run_metadata="$RUNNER_TEMP/debian-run.json"
+          gh api "repos/$repo/actions/runs/$RUN_ID" > "$run_metadata"
+          ci_workflow_id=$(gh api "repos/$repo/actions/workflows/ci.yml" --jq .id)
+          ci_metadata="$RUNNER_TEMP/ci-run.json"
+          gh api "repos/$repo/actions/runs/$CI_RUN_ID" > "$ci_metadata"
+          attempt=$(python3 -I ci/verify_dev_run.py "$run_metadata" "$workflow_id" "$ci_metadata" "$ci_workflow_id" "$repo" "$SOURCE")
+          actual_tree=$(gh api "repos/$repo/git/commits/$SOURCE" --jq .tree.sha)
+          test "$actual_tree" = "$TREE"
+          root="$RUNNER_TEMP/candidate"
+          gh run download "$RUN_ID" --repo "$repo" --name "debian-development-candidate-$SOURCE-$attempt" --dir "$root"
+          version=$(python3 -I ci/verify_dev_candidate.py "$root" "$SOURCE" "$TREE" --checksum-digest "$CHECKSUM")
+          tag="debian-dev-${version/\~/-}"
+          tag="${tag/+/-}"
+          # Creating the exact ref is atomic and refuses an existing version.
+          tagged=$(gh api --method POST "repos/$repo/git/refs" -f "ref=refs/tags/$tag" -f "sha=$SOURCE" --jq .object.sha)
+          test "$tagged" = "$SOURCE"
+          gh release create "$tag" "$root"/* --repo "$repo" --verify-tag --prerelease \
+            --title "Debian development candidate $version" \
+            --notes "Debian 13 amd64 development candidate. Source $SOURCE, tree $TREE, Debian package CI run $RUN_ID attempt $attempt, canonical CI run $CI_RUN_ID, SHA256SUMS digest $CHECKSUM. Requires separate host admission."

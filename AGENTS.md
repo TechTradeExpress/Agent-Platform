@@ -123,6 +123,14 @@ Never assume `main` is the base. Details: `docs/development.md` and
   non-default base, never a closing keyword). First confirm any existing remote branch/PR matches the task and
   expected history; a non-fast-forward rejection or ambiguous effect is a blocker,
   not a reason to retry blindly.
+- **Admitted Mode A Worker authentication:** For a specific human-assigned
+  Issue with explicit delivery authorization, the admitted Worker package
+  credential helper may supply short-lived GitHub App installation tokens
+  directly to native Git and gh for the authorized feature-branch push and
+  Draft PR. This exception is limited to the admitted helper and protected
+  repository. It grants no manual credential discovery, private key access,
+  arbitrary sudo, sandbox bypass, autonomous runtime publication or
+  self-review authority. Independent review and human-only merge apply.
 - If no credential or approved Publisher is available, preserve the local commit
   and report the delivery blocker. Do not run `gh auth login`, create PATs, copy
   keys, or request GitHub App credentials for any coding agent.

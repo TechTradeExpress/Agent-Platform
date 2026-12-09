@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+case "${1-}" in
+    remove|deconfigure) ;;
+    upgrade)
+        if dpkg --compare-versions "$2" ge '0.1.0-10~'; then
+            exit 0
+        fi
+        ;;
+    *) exit 0 ;;
+esac
+exec /usr/lib/agent-platform-worker/dev-auth/dev_auth.py retire

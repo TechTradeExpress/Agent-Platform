@@ -868,7 +868,7 @@ def test_documented_ci_checkout_contract_matches_the_workflows():
     assert "python3 -I ci/verify_checkout_identity.py" in verify
     gate = "steps.verify_checkout.outcome == 'success'"
     assert later and all(gate in step for step in later)
-    assert deb.count('test "$source_sha" = "$AP_VERIFIED_CHECKOUT_SHA"') == 2
+    assert deb.count('test "$source_sha" = "$AP_VERIFIED_CHECKOUT_SHA"') == 3
     # The record binds the actual checkout and exact merge parents, nothing else.
     for needle in (
         'SCHEMA = "AP-CI-CHECKOUT-EVIDENCE/1"',
@@ -1024,7 +1024,11 @@ def test_codex_and_claude_prompts_are_identical_except_the_harness_line():
         "stop after the local commit",
         "No push, no PR",
         "use another CLI or harness or switch account",
-        "read or request tokens, credentials, GitHub App material",
+        "manually discover or request credentials, inspect private keys",
+        "For an explicitly authorized Mode A Issue, the admitted Worker package",
+        "tokens directly to native Git and gh",
+        "The exception grants no arbitrary sudo, sandbox bypass "
+        "or autonomous runtime publication",
         "run the Agent Platform product, resume or doctor",
         "use paid APIs",
         "install anything or change the host",

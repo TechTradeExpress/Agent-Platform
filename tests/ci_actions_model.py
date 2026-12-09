@@ -42,7 +42,8 @@ _TOKEN = re.compile(
     r"\s*(?:(?P<op>&&|\|\||==|!=|!|\(|\))"
     r"|(?P<status>success|failure|always|cancelled)\(\)"
     r"|(?P<step>steps\.[A-Za-z_][A-Za-z0-9_-]*\.(?:outcome|conclusion))"
-    r"|'(?P<literal>[a-z]+)')"
+    r"|(?P<github>github\.(?:event_name|ref))"
+    r"|'(?P<literal>[a-zA-Z0-9_./-]+)')"
 )
 
 
@@ -218,7 +219,7 @@ def _and(tokens):
 
 def _unary(tokens):
     if tokens and tokens[0] == ("op", "!"):
-        if len(tokens) > 1 and tokens[1][0] == "step":
+        if len(tokens) > 1 and tokens[1][0] in ("step", "github"):
             raise ValueError("'!' before a step comparison; use parentheses")
         operand, tokens = _unary(tokens[1:])
         return ("not", operand), tokens
@@ -236,13 +237,15 @@ def _primary(tokens):
         return node, rest[1:]
     if kind == "status":
         return ("status", value), rest
-    if kind == "step":
+    if kind in ("step", "github"):
         if (
             len(rest) < 2
             or rest[0] not in (("op", "=="), ("op", "!="))
             or rest[1][0] != "literal"
         ):
             raise ValueError("a step result must be compared with a literal")
+        if kind == "github":
+            return ("context", value, rest[0][1], rest[1][1]), rest[2:]
         if rest[1][1] not in STEP_RESULTS:
             raise ValueError(f"unknown step result {rest[1][1]!r}")
         _, step_id, field = value.split(".")
@@ -297,6 +300,9 @@ def _evaluate(node, state):
         return _evaluate(node[1], state) and _evaluate(node[2], state)
     if kind == "or":
         return _evaluate(node[1], state) or _evaluate(node[2], state)
+    if kind == "context":
+        _, key, operator, value = node
+        return (state["context"][key] == value) == (operator == "==")
     _, step_id, field, operator, value = node
     return (state["steps"][step_id][field] == value) == (operator == "==")
 
@@ -305,7 +311,7 @@ def step_label(step):
     return step.get("name") or step["uses"].split("@", 1)[0]
 
 
-def run_steps(steps, *, fail=(), cancel=None):
+def run_steps(steps, *, fail=(), cancel=None, event="push", ref="refs/heads/main"):
     """Return the labels of the steps that execute, in order.
 
     Steps labelled in ``fail`` fail when they execute; the run is cancelled
@@ -320,7 +326,12 @@ def run_steps(steps, *, fail=(), cancel=None):
         type(i) is str and re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", i) for i in ids
     ):
         raise ValueError("duplicate or invalid step id")
-    state = {"failed": False, "cancelled": False, "steps": {}}
+    state = {
+        "failed": False,
+        "cancelled": False,
+        "steps": {},
+        "context": {"github.event_name": event, "github.ref": ref},
+    }
     executed = []
     for step, label in zip(steps, labels, strict=True):
         condition = parse_condition(step.get("if"))

@@ -12,7 +12,7 @@ def test_external_actions_have_reviewed_official_commit_pins():
     workflows = ROOT / ".github/workflows"
     assert sorted(
         p.name for p in workflows.iterdir() if p.suffix in {".yml", ".yaml"}
-    ) == ["ci.yml", "debian-package.yml"]
+    ) == ["ci.yml", "debian-package.yml", "promote-development.yml"]
     evidence = json.loads((ROOT / "docs/ci-action-pins.json").read_text())
     allowed = {
         "actions/checkout": 4,
@@ -35,6 +35,31 @@ def test_external_actions_have_reviewed_official_commit_pins():
         assert pins[repository]["action_source_url"].startswith(
             f"https://github.com/{repository}/blob/{sha}/"
         )
+
+
+def test_development_promotion_uses_existing_reviewed_checkout_pin():
+    text = (ROOT / ".github/workflows/promote-development.yml").read_text()
+    evidence = json.loads((ROOT / "docs/ci-action-pins.json").read_text())
+    checkout = next(
+        action
+        for action in evidence["actions"]
+        if action["repository"] == "actions/checkout"
+    )
+    assert re.findall(r"uses:\s*(\S+)\s+# (v\d+\.\d+\.\d+)", text) == [
+        (f"actions/checkout@{checkout['commit']}", checkout["version"])
+    ]
+    assert text.count("uses:") == 1
+    assert "on:\n  workflow_dispatch:" in text
+    assert "permissions: {}" in text
+    assert "environment: debian-development-promotion" in text
+    assert "github.ref == 'refs/heads/main'" in text
+    assert "persist-credentials: false" in text
+    assert "ci_run_id:" in text
+    assert 'actions/workflows/ci.yml" --jq .id' in text
+    assert 'actions/runs/$CI_RUN_ID"' in text
+    assert text.index("ci/verify_dev_run.py") < text.index("gh run download")
+    assert text.index("ci/verify_dev_run.py") < text.index("--method POST")
+    assert "gh run download" in text and "build_deb.py" not in text
 
 
 def test_read_only_permissions_and_no_persisted_checkout_credentials():
