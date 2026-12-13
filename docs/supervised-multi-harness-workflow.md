@@ -27,6 +27,59 @@ human-only merge are unchanged. [ADR 009](harness-auth-terms-isolation.md) rows 
 certify Agent Platform isolation, account sharing, programmatic use or any product
 path.
 
+## Worker DEV-AUTH Codex
+
+From the verified worktree in the actual agentdev session, use the packaged
+Worker launcher to inspect the selection and then verify the CLI version.
+
+```bash
+agent-platform-worker dev-auth codex-check
+agent-platform-worker dev-auth codex --version
+```
+
+The check reports the selected entrypoint with control characters escaped.
+It performs filesystem lookup only and reports `execution=NOT_RUN`.
+`codex_missing` means the session PATH yielded no candidate.
+`codex_unusable` means lookup found an inaccessible or non-executable
+candidate. If the selected entrypoint cannot be executed, the launcher
+reports `codex_exec_failed`. Check the package, interpreter and architecture.
+The first executable candidate wins, including vendor shims and symlinks.
+Shell aliases and functions are outside this lookup. The launch uses the
+current worktree and forwards arguments and exit status, including
+`resume --last` and `fork --last`.
+
+Start or resume using normal upstream behavior after the operator admits
+the rehearsal. If the selected CLI supports it, use
+`codex app-server daemon version` through the same launcher to compare the
+invoking CLI, managed package and running server versions. Record only the
+version and status fields, with a bounded observation time. Refused or reset
+connections indicate an App Server readiness failure. Record that separately
+from CLI selection and command execution. A managed package can have its own
+version and update lifecycle, so PATH selection alone cannot establish
+coherence or establish which environment the running server's command tools
+receive. Lifecycle changes require separate operator admission.
+[Upstream App Server lifecycle](https://github.com/openai/codex/blob/rust-v0.176.0/codex-rs/app-server-daemon/README.md)
+
+Keep the upstream default. As an explicit diagnostic, forward `--no-daemon`
+when the selected CLI advertises it for the intended invocation. An embedded
+server can isolate the managed-daemon dependency. A missing
+`codex-code-mode-host` is a separate command-tool failure. Check the companion
+layout and executability against the selected vendor distribution and release,
+including the managed distribution if it serves the session. A bare CLI, a
+complete standalone package and a package-manager shim can have different
+layouts. Keep raw logs, local socket paths and session details out of shared
+evidence.
+[Upstream CLI source](https://github.com/openai/codex/blob/rust-v0.176.0/codex-rs/cli/src/main.rs)
+[Upstream package layout](https://github.com/openai/codex/blob/main/scripts/codex_package/README.md)
+
+Worker01 reported CLI 0.166.0 with daemon 0.176.0 and a refused or reset
+control socket. The later no-daemon attempt reached a missing code-mode host
+failure. These observations leave the cause of the daemon failure and the
+existing Git authentication failure unresolved. For fresh-VM admission,
+record actual selected path and version, start and resume, a normal read-only
+command, and an operator-approved diagnostic through the supported approval
+flow. Package inventory and fake CLI tests provide synthetic evidence.
+
 ## Official instruction behaviour (observed 2026-11-16, read as data)
 
 Page fetches only; no CLI, login, session or API call was made. Pages are mutable

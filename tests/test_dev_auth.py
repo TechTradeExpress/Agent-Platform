@@ -315,84 +315,132 @@ def test_promotion_requires_canonical_ci_evidence(promotion_runs, ci):
         run.package_attempt(package, 123, ci, 456, repository, sha)
 
 
-@pytest.mark.parametrize(
-    ("credentials", "codex_status", "readiness"),
-    [
-        ("READY_DISABLED", "READY", "BLOCKED"),
-        ("ENABLED", "codex_missing", "BLOCKED"),
-        ("ENABLED", "unsafe_codex", "BLOCKED"),
-        ("ENABLED", "READY", "READY_FOR_SUPERVISED_DEVELOPMENT"),
-    ],
-)
-def test_check_reports_distinct_readiness(
-    monkeypatch,
-    capsys,
-    credentials,
-    codex_status,
-    readiness,
+@pytest.mark.parametrize("credentials", ["READY_DISABLED", "ENABLED"])
+def test_root_check_only_reports_credential_configuration(
+    monkeypatch, capsys, credentials
 ):
     def manage(action, worker):
         assert (action, worker) == ("check", "worker01")
         return credentials
 
-    def trusted_codex():
-        if codex_status != "READY":
-            raise auth.Blocked(codex_status)
-        return Path("/usr/local/bin/codex")
-
     monkeypatch.setattr(auth, "manage", manage)
-    monkeypatch.setattr(auth, "trusted_codex", trusted_codex)
-    monkeypatch.setattr(auth, "mint", lambda *args: pytest.fail("unexpected mint"))
+    monkeypatch.setattr(
+        auth, "select_codex", lambda *_: pytest.fail("unexpected PATH lookup")
+    )
     assert auth.main(["check", "--worker", "worker01"]) == 0
     assert capsys.readouterr().out.splitlines() == [
         f"credentials={credentials}",
-        f"codex={codex_status}",
-        f"supervised_development={readiness}",
+        "codex=NOT_CHECKED_RUN_AS_AGENTDEV",
     ]
 
 
-def test_trusted_codex_rejects_user_copy_and_unsafe_target(tmp_path, monkeypatch):
-    user_bin = tmp_path / "user-bin"
-    user_bin.mkdir()
-    user_codex = user_bin / "codex"
-    user_codex.touch(mode=0o755)
-    monkeypatch.setenv("PATH", str(user_bin))
-    monkeypatch.setattr(auth, "directory", lambda _path: None)
-    entry = tmp_path / "codex"
+@pytest.mark.parametrize(("uid", "euid"), [(0, 0), (1000, 0), (0, 1000), (1001, 1001)])
+def test_codex_paths_require_unprivileged_agentdev(monkeypatch, uid, euid):
+    monkeypatch.setattr(auth.os, "getuid", lambda: uid)
+    monkeypatch.setattr(auth.os, "geteuid", lambda: euid)
+    monkeypatch.setattr(auth.pwd, "getpwnam", lambda _: SimpleNamespace(pw_uid=1000))
+    monkeypatch.setattr(
+        auth, "select_codex", lambda *_: pytest.fail("unexpected PATH lookup")
+    )
+    for args in (["codex"], ["codex-check"]):
+        with pytest.raises(auth.Blocked, match="agentdev_required"):
+            auth.main(args)
+
+
+def test_codex_lookup_diagnostics(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(auth, "agentdev_required", lambda: None)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("PATH", "")
     with pytest.raises(auth.Blocked, match="codex_missing"):
-        auth.trusted_codex(entry)
-    entry.symlink_to(user_codex)
-    release = tmp_path / "managed-codex"
-    release.touch()
-    release.chmod(0o755)
-    original_lstat = Path.lstat
-
-    def lstat(path):
-        original = original_lstat(path)
-        if path in (entry, release):
-            return SimpleNamespace(st_uid=0, st_mode=original.st_mode)
-        return original
-
-    monkeypatch.setattr(Path, "lstat", lstat)
-    with pytest.raises(auth.Blocked, match="unsafe_codex"):
-        auth.trusted_codex(entry)
+        auth.main(["codex-check"])
+    entry = tmp_path / "codex"
+    entry.symlink_to("missing")
+    with pytest.raises(auth.Blocked, match="codex_unusable"):
+        auth.main(["codex"])
     entry.unlink()
-    entry.symlink_to(release)
-    # Model the executable directory checks without changing the temp parents.
-    original_stat = Path.stat
+    entry.touch()
+    with pytest.raises(auth.Blocked, match="codex_unusable"):
+        auth.main(["codex-check"])
+    entry.chmod(0o700)
+    assert auth.main(["codex-check"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "codex=PATH_SELECTED",
+        "entrypoint='./codex'",
+        "execution=NOT_RUN",
+    ]
+    with pytest.raises(auth.Blocked, match="^codex_exec_failed$"):
+        auth.main(["codex"])
 
-    def stat(path, **kwargs):
-        original = original_stat(path, **kwargs)
-        if path in release.parents:
-            return SimpleNamespace(st_mode=original.st_mode | 0o001)
-        return original
 
-    with monkeypatch.context() as patch:
-        patch.setattr(Path, "stat", stat)
-        assert auth.trusted_codex(entry) == release
-        release.chmod(0o700)
-        with pytest.raises(auth.Blocked, match="unsafe_codex"):
-            auth.trusted_codex(entry)
+def test_codex_exec_preserves_vendor_entrypoint_and_session(tmp_path):
+    auth_path = ROOT / "packaging/worker-provisioning/dev_auth.py"
+    launch = """
+import runpy
+import sys
+from types import SimpleNamespace
+
+auth = runpy.run_path(sys.argv[1])
+auth["os"].getuid = auth["os"].geteuid = lambda: 1000
+auth["pwd"].getpwnam = lambda name: SimpleNamespace(pw_uid=1000)
+try:
+    auth["main"](sys.argv[2:])
+except auth["Blocked"] as error:
+    sys.exit("dev-auth: " + str(error))
+"""
+    credential_helper = f"!{auth.ISSUER} git-credential"
+    vendor = tmp_path / "vendor"
+    vendor.mkdir()
+    for folder, version in (("v1", "1.0.0"), ("v2", "2.0.0")):
+        directory = tmp_path / folder
+        directory.mkdir()
+        shim = vendor / folder
+        shim.write_text(
+            "#!/bin/sh\n"
+            f"""printf '%s\\n' {version} "$0" "$PWD" "$@"\n"""
+            'test "$GIT_CONFIG_COUNT" = 5 || exit 1\n'
+            f"""test "$GIT_CONFIG_VALUE_2" = '{credential_helper}' || exit 2\n"""
+            'test -z "$GH_TOKEN" || exit 3\n'
+            f'test "${{PATH%%:*}}" = {auth.WRAPPERS} || exit 4\n'
+            "exit 37\n"
+        )
+        shim.chmod(0o700)
+        (directory / "codex").symlink_to(shim)
+    for path, first, version, args in (
+        ("v1:v2", "v1", "1.0.0", ["resume", "a session", "--no-daemon"]),
+        ("v2:v1", "v2", "2.0.0", ["fork", "--last", "two words"]),
+    ):
+        result = subprocess.run(
+            [os.sys.executable, "-IB", "-c", launch, str(auth_path), "codex", *args],
+            cwd=tmp_path,
+            env={"PATH": path, "GH_TOKEN": SYNTHETIC_TOKEN},
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        assert result.returncode == 37, result.stderr
+        assert result.stdout.splitlines() == [
+            version,
+            f"{first}/codex",
+            str(tmp_path),
+            *args,
+        ]
+
+    invalid = tmp_path / "codex"
+    invalid.write_text("invalid executable format")
+    invalid.chmod(0o700)
+    result = subprocess.run(
+        [os.sys.executable, "-IB", "-c", launch, str(auth_path), "codex"],
+        cwd=tmp_path,
+        env={"PATH": ".:v2"},
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert result.returncode == 1
+    assert result.stderr.strip() == "dev-auth: codex_exec_failed"
+    assert not result.stdout
 
 
 def test_worker_role_check_clears_dash_cache(tmp_path):

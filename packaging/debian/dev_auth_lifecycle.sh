@@ -65,8 +65,25 @@ test -x "$tool"
 test ! -e "$rule"
 diagnostic=$(agent-platform-worker dev-auth check --worker worker01)
 printf '%s\n' "$diagnostic" | grep -Fx credentials=READY_DISABLED
-printf '%s\n' "$diagnostic" | grep -Fx codex=codex_missing
-printf '%s\n' "$diagnostic" | grep -Fx supervised_development=BLOCKED
+printf '%s\n' "$diagnostic" | grep -Fx codex=NOT_CHECKED_RUN_AS_AGENTDEV
+# A packaged launch under the real agentdev UID with a synthetic vendor shim.
+fixture=$(mktemp -d)
+chmod 0755 "$fixture"
+cat > "$fixture/codex" <<'SH'
+#!/bin/sh
+test "$(id -un)" = agentdev || exit 91
+test "$GIT_CONFIG_COUNT" = 5 || exit 92
+test "$*" = "resume --last" || exit 93
+exit 37
+SH
+chmod 0755 "$fixture/codex"
+if PATH="$fixture:$PATH" agent-platform-worker dev-auth codex-check; then exit 1; fi
+diagnostic=$(runuser -u agentdev -- env PATH="$fixture:$PATH" agent-platform-worker dev-auth codex-check)
+printf '%s\n' "$diagnostic" | grep -Fx "entrypoint='$fixture/codex'"
+status=0
+runuser -u agentdev -- env PATH="$fixture:$PATH" agent-platform-worker dev-auth codex resume --last || status=$?
+test "$status" -eq 37
+rm -r "$fixture"
 if agent-platform-worker dev-auth check --worker worker02; then exit 1; fi
 staged=/etc/sudoers.d/.agent-platform-dev-auth.pending
 install -m 0440 /dev/null "$staged"
