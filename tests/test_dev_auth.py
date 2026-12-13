@@ -372,7 +372,8 @@ def test_codex_lookup_diagnostics(tmp_path, monkeypatch, capsys):
         auth.main(["codex"])
 
 
-def test_codex_exec_preserves_vendor_entrypoint_and_session(tmp_path):
+@pytest.fixture
+def synthetic_codex_launcher():
     auth_path = ROOT / "packaging/worker-provisioning/dev_auth.py"
     launch = """
 import runpy
@@ -387,6 +388,12 @@ try:
 except auth["Blocked"] as error:
     sys.exit("dev-auth: " + str(error))
 """
+    return [os.sys.executable, "-IB", "-c", launch, str(auth_path), "codex"]
+
+
+def test_codex_exec_preserves_vendor_entrypoint_and_session(
+    tmp_path, synthetic_codex_launcher
+):
     credential_helper = f"!{auth.ISSUER} git-credential"
     vendor = tmp_path / "vendor"
     vendor.mkdir()
@@ -410,7 +417,7 @@ except auth["Blocked"] as error:
         ("v2:v1", "v2", "2.0.0", ["fork", "--last", "two words"]),
     ):
         result = subprocess.run(
-            [os.sys.executable, "-IB", "-c", launch, str(auth_path), "codex", *args],
+            [*synthetic_codex_launcher, *args],
             cwd=tmp_path,
             env={"PATH": path, "GH_TOKEN": SYNTHETIC_TOKEN},
             capture_output=True,
@@ -430,7 +437,7 @@ except auth["Blocked"] as error:
     invalid.write_text("invalid executable format")
     invalid.chmod(0o700)
     result = subprocess.run(
-        [os.sys.executable, "-IB", "-c", launch, str(auth_path), "codex"],
+        synthetic_codex_launcher,
         cwd=tmp_path,
         env={"PATH": ".:v2"},
         capture_output=True,
@@ -441,6 +448,40 @@ except auth["Blocked"] as error:
     assert result.returncode == 1
     assert result.stderr.strip() == "dev-auth: codex_exec_failed"
     assert not result.stdout
+
+
+def test_codex_picks_up_in_place_vendor_upgrade(tmp_path, synthetic_codex_launcher):
+    entry = tmp_path / "codex"
+    for version in ("1.0.0", "2.0.0"):
+        vendor = tmp_path / version
+        vendor.write_text(
+            f"#!{os.sys.executable}\n"
+            "import json, os, sys\n"
+            "count = int(os.environ['GIT_CONFIG_COUNT'])\n"
+            "config = {os.environ[f'GIT_CONFIG_KEY_{i}']: "
+            "os.environ[f'GIT_CONFIG_VALUE_{i}'] for i in range(count)}\n"
+            f"print(json.dumps([{version!r}, sys.argv[0], config]))\n"
+        )
+        vendor.chmod(0o700)
+
+    command = [*synthetic_codex_launcher, "--version"]
+    env = {"PATH": str(tmp_path)}
+    entry.symlink_to("1.0.0")
+    before = subprocess.check_output(command, cwd=tmp_path, env=env, timeout=10)
+    upgraded = tmp_path / "new-codex-link"
+    upgraded.symlink_to("2.0.0")
+    upgraded.replace(entry)
+    after = subprocess.check_output(command, cwd=tmp_path, env=env, timeout=10)
+
+    expected_config = {
+        "credential.helper": "",
+        "credential.https://github.com.useHttpPath": "true",
+        "credential.https://github.com.helper": f"!{auth.ISSUER} git-credential",
+        "http.https://github.com.followRedirects": "false",
+        "http.https://github.com.sslVerify": "true",
+    }
+    assert json.loads(before) == ["1.0.0", str(entry), expected_config]
+    assert json.loads(after) == ["2.0.0", str(entry), expected_config]
 
 
 def test_worker_role_check_clears_dash_cache(tmp_path):
