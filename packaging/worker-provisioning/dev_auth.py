@@ -421,50 +421,34 @@ def gh(args):
         ).returncode
 
 
-def trusted_codex(entry=Path("/usr/local/bin/codex")):
-    try:
-        directory(entry.parent)
-        require(entry.lstat().st_uid == 0, "unsafe_codex")
-        release = entry.resolve(strict=True)
-        directory(release.parent)
-        info = release.lstat()
-    except FileNotFoundError:
-        raise Blocked("codex_missing") from None
-    except (OSError, RuntimeError):
-        raise Blocked("unsafe_codex") from None
-    require(
-        stat.S_ISREG(info.st_mode)
-        and info.st_uid == 0
-        and not info.st_mode & 0o022
-        and info.st_mode & stat.S_IXOTH,
-        "unsafe_codex",
-    )
-    # The operator's root check and agentdev launcher must agree on access.
-    require(
-        all(parent.stat().st_mode & stat.S_IXOTH for parent in release.parents),
-        "unsafe_codex",
-    )
-    return release
+def agentdev_required():
+    uid = os.getuid()
+    require(uid != 0 and uid == os.geteuid(), "agentdev_required")
+    require(uid == pwd.getpwnam("agentdev").pw_uid, "agentdev_required")
 
 
-def check_readiness(worker):
-    credentials = manage("check", worker)
-    try:
-        trusted_codex()
-    except Blocked as error:
-        return credentials, str(error), "BLOCKED"
-    return (
-        credentials,
-        "READY",
-        ("READY_FOR_SUPERVISED_DEVELOPMENT" if credentials == "ENABLED" else "BLOCKED"),
-    )
+def select_codex(path):
+    unusable = False
+    for directory in path.split(os.pathsep):
+        entry = os.path.join(directory or ".", "codex")
+        try:
+            if stat.S_ISREG(os.stat(entry).st_mode) and os.access(entry, os.X_OK):
+                return entry
+        except (FileNotFoundError, NotADirectoryError):
+            if not os.path.lexists(entry):
+                continue
+        except OSError:
+            pass
+        unusable = True
+    raise Blocked("codex_unusable" if unusable else "codex_missing")
 
 
 def codex(args):
-    require(os.getuid() == pwd.getpwnam("agentdev").pw_uid, "agentdev_required")
-    release = trusted_codex()
+    agentdev_required()
     env = dict(os.environ)
-    env["PATH"] = WRAPPERS + ":" + env.get("PATH", CLEAN_ENV["PATH"])
+    path = env.get("PATH", os.defpath)
+    entry = select_codex(path)
+    env["PATH"] = WRAPPERS + os.pathsep + path
     for key in (
         "GH_TOKEN",
         "GITHUB_TOKEN",
@@ -489,7 +473,11 @@ def codex(args):
     for index, (key, value) in enumerate(config.items()):
         env[f"GIT_CONFIG_KEY_{index}"] = key
         env[f"GIT_CONFIG_VALUE_{index}"] = value
-    os.execve(release, ["codex", *args], env)
+    # Preserve the selected spelling for vendor shims, including symlinks.
+    try:
+        os.execve(entry, [entry, *args], env)
+    except OSError:
+        raise Blocked("codex_exec_failed") from None
 
 
 def main(args):
@@ -518,20 +506,25 @@ def main(args):
         codex(rest)
         return 0
     parser = argparse.ArgumentParser(prog="agent-platform-worker dev-auth")
-    parser.add_argument("action", choices=("check", "provision", "disable", "recover"))
+    parser.add_argument(
+        "action", choices=("check", "codex-check", "provision", "disable", "recover")
+    )
     parser.add_argument("--worker", choices=WORKERS)
     parser.add_argument("--approve", action="store_true")
     options = parser.parse_args(args)
+    if options.action == "codex-check":
+        agentdev_required()
+        entry = select_codex(os.environ.get("PATH", os.defpath))
+        print(f"codex=PATH_SELECTED\nentrypoint={ascii(entry)}\nexecution=NOT_RUN")
+        return 0
     require(options.action == "check" or options.approve, "explicit_approval_required")
     require(
         options.action not in ("check", "provision") or options.worker,
         "explicit_worker_required",
     )
     if options.action == "check":
-        credentials, codex_status, readiness = check_readiness(options.worker)
-        print(f"credentials={credentials}")
-        print(f"codex={codex_status}")
-        print(f"supervised_development={readiness}")
+        print(f"credentials={manage('check', options.worker)}")
+        print("codex=NOT_CHECKED_RUN_AS_AGENTDEV")
     else:
         print(manage(options.action, options.worker))
     return 0

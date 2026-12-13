@@ -16,9 +16,22 @@ Exactly **two Debian role packages** are produced by Agent Platform:
 
 Neither package includes the Codex binary, an `agent-platform-codex` package, a source distribution, a copy of OpenAI's install script, credentials, private keys, or a `Depends: agent-platform-codex` relation. Worker P0 works without Codex and never launches it; public native and legacy `run` remain **SUBSCRIPTION_ISOLATION_BLOCKED / exit 13**.
 
-Codex is **acquired by the operator onto their own worker from the official upstream**, under the separate reviewed on-host provisioner #116. The project distributes only its own source tooling, a vetted **release pin** (metadata, URL(s), SHA-256, version, platform, size) and verification logic, not the upstream binary. Licensing and upstream service/authentication requirements still apply to use of Codex; this design avoids Agent Platform republishing the vendor's executable.
+- **Supervised interactive development.** The operator acquires official Codex
+  on the worker. The DEV-AUTH launcher resolves the executable from agentdev's
+  session PATH. Upgrading this upstream CLI independently requires neither an
+  Agent Platform rebuild nor DEV-AUTH reprovisioning.
+- **Optional verified upstream provisioner (#116).** The operator may use the
+  reviewed installer described below. Its release-lock, integrity and activation
+  requirements continue to apply to every install or upgrade it performs.
+- **Native product runtime.** Trusted product callers use the recorded absolute
+  verified paths. All existing runtime admission restrictions continue to apply,
+  including the public execution block above.
 
-## Installer workflow
+The project distributes only its own source tooling, vetted release pins and
+verification logic. Agent Platform does not redistribute the upstream binary.
+Upstream licensing and service/authentication requirements still apply.
+
+## Optional verified installer workflow
 
 1. `apt install ./agent-platform-worker_<version>_amd64.deb` uses only standard Debian dependency resolution; P0 is inert. No network from `preinst/postinst/prerm/postrm`, no implicit Codex download, profile edit, sysusers provisioning, background service start, Codex login or GitHub App access.
 2. An administrator explicitly runs a **one-shot automatic provisioner**, proposed UX `sudo agent-platform-worker codex install`. This command performs **all** fetch/verify/stage/activation steps without manual installation of Codex. A paired `--archive /path/to/pinned.tar.gz` mode permits verified offline installation. The exact interface is implemented/reviewed in #116; this ADR does not pretend that it works today.
@@ -35,8 +48,8 @@ No remote code from a target Git worktree, Issue text, or Codex output can alter
 with each worker's own App signer. DEV-01 adds an explicitly admitted
 supervised source-development path for native Git/gh, with Worker-only
 packaged credential code and an on-demand installation token. The upstream
-Codex acquisition and runtime restrictions still apply. Source repo merge is
-human-only. See [development candidates](debian-development-candidates.md).
+Codex acquisition paths and runtime restrictions are described above. Source repo
+merge is human-only. See [development candidates](debian-development-candidates.md).
 
 Provisioning may need Internet access; it is **not part of the Debian package lifecycle**, so reproducible `.deb` installs remain offline and deterministic. A future APT feed is independent. For disconnected hosts, supply an operator-downloaded *official* archive as data and validate against the same pin without making it a project-distributed vendor binary.
 

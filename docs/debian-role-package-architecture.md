@@ -398,7 +398,9 @@ Revision 10's Worker-only inventory adds
 `/usr/lib/agent-platform-worker/dev-auth/dev_auth.py` and its two fixed worker issuer launchers and
 `bin/gh` entry point, a conditional prerm cleanup
 hook and a pre-unpack guard. Provisioning can add one managed sudoers grant.
-The Worker dependency list adds gh and sudo. See
+The Worker dependency list adds gh and sudo. Supervised launch selects Codex
+from the actual agentdev session PATH. Root credential preflight checks the
+trusted credential dependencies independently of that selection. See
 [development candidates](debian-development-candidates.md). No shared worker home/credentials or copied job approval.
 
 Artifact export is credential-free and bounded; the operator transfers verified

@@ -70,21 +70,12 @@ installation `181691061`. Provide the existing private key under
 `ap-publisher` account and group, mode `0400`. Keep that directory and the
 existing Publisher state under trusted custody. Provisioning never generates,
 copies, reads, or authenticates with the PEM. Use separate host admission for
-worker02. The supervised launcher uses the trusted `/usr/local/bin/codex`. A copy at
-`/home/agentdev/.local/bin/codex` does not satisfy this check. On a separately
-admitted host, use the existing pinned upstream installer with the approved
-release-lock version and the actual operator PATH. For the current lock:
-
-```bash
-sudo agent-platform-worker codex install --version 0.166.0 --approve \
-  --operator-path "$PATH"
-```
-
-If a user-managed copy shadows the trusted path, reconcile PATH in the
-operator-approved session and rerun the installer with that session's actual
-PATH. Keep the existing user installation and shell configuration under
-operator control. The installer also supports a verified offline archive.
-See [upstream Worker provisioning](codex-upstream-provisioner.md).
+worker02. On a fresh Debian 13 Worker, arrange a complete upstream Codex
+distribution for the operator's architecture and agentdev session. The
+[verified upstream provisioner](codex-upstream-provisioner.md) remains an optional
+installation path with its own release lock. The supervised launcher follows
+agentdev's PATH, so CLI upgrades are independent of the Worker package and
+credential provisioning.
 
 ```bash
 sudo agent-platform-worker dev-auth check --worker worker01
@@ -92,14 +83,12 @@ sudo agent-platform-worker dev-auth provision --worker worker01 --approve
 sudo agent-platform-worker dev-auth check --worker worker01
 ```
 
-`dev-auth check` reports credential configuration, trusted Codex availability,
-and local supervised development readiness separately. `credentials=ENABLED`
-with `codex=codex_missing` or `codex=unsafe_codex` reports
-`supervised_development=BLOCKED`. Local readiness does not establish a live
-GitHub credential or authorize a task.
+The root check reports credential configuration and
+`codex=NOT_CHECKED_RUN_AS_AGENTDEV`. `credentials=ENABLED` records the effective
+local grant. Live credential issuance and toolchain readiness require their
+own evidence. See [the supervised Codex checks](supervised-multi-harness-workflow.md#worker-dev-auth-codex).
 
-Run `agent-platform-worker dev-auth codex` as agentdev at the verified coding
-worktree. It selects the root-managed Codex executable and sets credentials
+The supervised launcher sets credentials
 for native HTTPS Git against the exact repository and a native `gh` Draft
 creation command. Use the canonical HTTPS origin. Git's credential helper
 receives repository paths. A normal authorized delivery uses
