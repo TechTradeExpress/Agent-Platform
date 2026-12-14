@@ -267,6 +267,17 @@ def test_regular_file_checks(tmp_path):
         dist.read_regular(fifo)
 
 
+def test_workspace_module_and_local_export_launcher_inventories():
+    for role in dist.ROLES:
+        entries = dist.inventory(role)
+        assert [name for name in entries if name.endswith("/artifact_workspace.py")]
+        assert ("agent-export" in entries) == (role == "producer")
+    launcher = dist.launcher("producer", "agent-export")
+    assert b'"agent_platform.artifact_export"' in launcher
+    assert b'"declare"' not in launcher
+    assert b'"declare"' in dist.launcher("producer", "agent-artifact")
+
+
 @pytest.mark.skipif(
     os.getuid() == 0, reason="prepare requires a local unprivileged user"
 )

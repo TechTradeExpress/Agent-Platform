@@ -14,6 +14,7 @@ MODULES = {
     "artifact_export.py",
     "artifact_files.py",
     "artifact_remote.py",
+    "artifact_workspace.py",
 }
 
 

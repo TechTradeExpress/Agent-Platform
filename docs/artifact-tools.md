@@ -5,7 +5,9 @@
 workstation. The tools require Python 3.12 or newer and use the standard library.
 They have no dependency on Control Plane, Agent Platform runtime or GitHub
 Publisher. They are source-only entrypoints and are absent from both Debian role
-packages. Operator distribution requires separate approval.
+packages. The verified producer bundle supplies a fresh
+`agent-export` installation. Operator distribution requires separate approval.
+[Offline artifact distribution](artifact-distribution.md)
 
 ## Publication and retrieval
 
@@ -20,13 +22,49 @@ Each artifact is limited to 1 GiB.
 Direct publication is available when the approved execution environment
 can write under the canonical outbox and verify owner, group, permissions and
 checksum. Report `PUBLISHED` after verification. If direct publication is
-blocked, stage under `/home/agentdev/projects/` and report
+blocked, stage in the admitted task staging directory and report
 `STAGED_PENDING_EXPORT`, the absolute artifact and individual checksum paths,
 size, verified SHA256, intended destination and exact export command. The
 operator runs export outside the coding sandbox as `agentdev` without sudo
 after approving the exact task and source. A verified identical replay
 reports `ALREADY_PUBLISHED`. A conflict or half-pair requires operator review.
-The source is retained.
+The source is retained. On a configured worker the task staging root is
+derived from the project and task. An explicit `--source-root` must match it.
+Verify the data mount before starting.
+[Worker filesystem contract](supervised-worker-filesystem.md)
+
+## Configured worker example
+
+After the worker is admitted, verify its `/srv` data mount and select the
+verified producer and workstation versions by absolute path. In the example,
+`producer_dir` and `workstation_dir` denote those version directories on
+their respective machines. Use a staged `review.tar.gz` and its same-directory
+`review.tar.gz.sha256` for the approved Issue #42 handoff.
+
+On the configured worker, the operator runs as `agentdev` outside the coding
+sandbox after approving this exact artifact.
+
+~~~sh
+stage=/srv/agent-platform/staging/agent-platform/issue-42
+(cd "$stage" && sha256sum --strict --check review.tar.gz.sha256) &&
+"$producer_dir/agent-export" --project agent-platform --issue 42 \
+  --source-root "$stage" "$stage/review.tar.gz"
+~~~
+
+Verify the published pair under
+`/srv/agent-reports/outbox/agent-platform/issue-42`. On the workstation, use
+the operator-approved `worker01` SSH alias and independently verified host
+key. This pull uses the existing read-only `devops` transport.
+
+~~~sh
+"$workstation_dir/agent-pull" worker01 --project agent-platform --issue 42 \
+  --file review.tar.gz --latest
+~~~
+
+The default local archive receives the verified pair under
+`~/agent-reports/agent-platform/issue-42/worker01/`.
+
+## Legacy worker examples
 
 For example, with `lab-east` and `lab-west` as operator-configured SSH aliases,
 the operator first publishes the approved file on the selected worker:
@@ -37,10 +75,9 @@ agent-export --project sample-project --issue 42 \
   /home/agentdev/projects/sample-project/staging/issue-42/review.tar.gz
 ```
 
-The CLI retains its historical projects-root default for compatibility. This
-does not establish task isolation within that root. Supply `--source-root`
-with an operator-approved task staging directory under the projects root to
-narrow the source boundary. Stage only approved artifact pairs there. The
+Without workspace configuration, local export keeps the historical
+`/home/agentdev/projects/` default. Use `--source-root` with an operator-approved
+task staging directory under the projects root to narrow the source boundary. Stage only approved artifact pairs there. The
 directory and file checks do not distinguish insiders sharing the same UID.
 
 On the workstation, put one alias per line in

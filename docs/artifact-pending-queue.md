@@ -8,6 +8,11 @@ worker checks authorization and those bytes again before publishing.
 
 ## Staging a declaration
 
+Configured workers use the exact `<workspace>/staging/<project>/<task>` path.
+Legacy workers keep their existing staging paths. Discovery uses only roots
+authorized by both the worker layout and the worker's task policy.
+[Worker filesystem contract](supervised-worker-filesystem.md)
+
 In the exact task directory already enrolled by an administrator, place each
 source beside its ordinary ART-03 basename-bound checksum sidecar. Prepare
 one UTF-8 JSON file named `pending-artifacts.json`. This example declares an

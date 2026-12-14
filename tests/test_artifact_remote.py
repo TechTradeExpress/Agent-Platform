@@ -20,6 +20,7 @@ from agent_platform import artifact_export as exporter
 from agent_platform import artifact_files as files
 from agent_platform import artifact_pull as pull
 from agent_platform import artifact_remote as remote
+from agent_platform import artifact_workspace as workspace
 
 
 def digest(data):
@@ -60,7 +61,7 @@ def scenario(fake_ssh, tmp_path, monkeypatch):  # noqa: F811
     )
 
 
-def install_fake_export(scenario, monkeypatch, failure=None):
+def install_fake_export(scenario, monkeypatch, failure=None, layouts=None):
     real = pull.transfer
     calls = []
 
@@ -83,11 +84,14 @@ def install_fake_export(scenario, monkeypatch, failure=None):
         calls.append(("export", host))
         box = scenario.tmp / host
         raw = stdin.read()
-        allowed = {
-            e.identity[:3]: Path(e.staging_root)
+        rows = [
+            {key: asdict(e)[key] for key in ("host", "project", "task", "staging_root")}
             for e in scenario.plans
             if e.host == host
-        }
+        ]
+        allowed = remote.worker_policy(
+            remote.encode("tasks", rows), layouts[host] if layouts else None
+        )
         injected = failure if host == "lab-a" else None
         if injected == "unapproved":
             allowed = {}
@@ -113,8 +117,24 @@ def install_fake_export(scenario, monkeypatch, failure=None):
     return calls
 
 
-def test_export_multi_host_then_pull_and_exact_replay(scenario, monkeypatch, capsys):
-    calls = install_fake_export(scenario, monkeypatch)
+@pytest.mark.parametrize("mixed", [False, True])
+def test_export_multi_host_then_pull_and_exact_replay(
+    scenario, monkeypatch, capsys, mixed
+):
+    layouts = None
+    if mixed:
+        data = scenario.tmp / "data"
+        monkeypatch.setattr(workspace, "DATA", data)
+        layout = workspace.Workspace(data / "agent-platform")
+        layouts = {"lab-a": layout, "lab-b": None}
+        for index, e in enumerate(scenario.plans):
+            if e.host == "lab-a":
+                root = layout.staging(e.project, e.task)
+                root.parent.mkdir(parents=True, exist_ok=True)
+                source_pair(root, e.name, (Path(e.staging_root) / e.name).read_bytes())
+                scenario.plans[index] = replace(e, staging_root=str(root))
+        scenario.configure(scenario.plans)
+    calls = install_fake_export(scenario, monkeypatch, layouts=layouts)
     args = scenario.args + ["--export-plan", str(scenario.path), "--all", "--export"]
     assert pull.main(args) == 0
     assert calls[:2] == [("export", "lab-a"), ("export", "lab-b")]

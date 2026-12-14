@@ -19,6 +19,7 @@ from . import artifact_pending as pending
 from . import artifact_pending_state as state
 from . import artifact_pull as pull
 from . import artifact_remote as remote
+from . import artifact_workspace as workspace
 
 
 def sha(raw):
@@ -55,11 +56,18 @@ def create(parent, name, raw):
 
 def declare(args):
     names = sorted(args.names)
+    layout = workspace.load()
+    root = workspace.canonical(str(args.root))
     if (
         len(names) > remote.HOST_COUNT
         or len(names) != len(set(names))
         or not all(files.artifact_name(n) for n in names)
-        or not remote.valid_root(str(args.root))
+        or root is None
+        or (
+            not remote.legacy_root(root)
+            if layout is None
+            else not workspace.staging_path(root) or root.parents[2] != layout.root
+        )
     ):
         raise ValueError("Invalid task root or artifact names")
     with files.directory(args.root) as parent:

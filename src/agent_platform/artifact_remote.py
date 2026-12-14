@@ -6,12 +6,12 @@ import re
 import signal
 import stat
 import sys
-from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from . import artifact_export as exporter
 from . import artifact_files as files
+from . import artifact_workspace as workspace
 
 VERSION = 1
 WIRE_LIMIT = 128 * 1024
@@ -79,19 +79,21 @@ def valid_host(host):
     return files.component(host) and host != "all"
 
 
-def valid_root(raw):
-    if not isinstance(raw, str) or len(raw) > 1024:
-        return False
-    root = Path(raw)
-    return (
-        str(root) == raw
-        and root != exporter.SOURCE_ROOT
-        and root.is_relative_to(exporter.SOURCE_ROOT)
-        and all(
-            part not in {".", ".."} and re.fullmatch(r"[A-Za-z0-9._-]{1,248}", part)
-            for part in root.relative_to(exporter.SOURCE_ROOT).parts
-        )
+def legacy_root(path):
+    return path != exporter.SOURCE_ROOT and path.is_relative_to(exporter.SOURCE_ROOT)
+
+
+def valid_root(raw, project=None, task=None):
+    path = workspace.canonical(raw)
+    return path is not None and (
+        legacy_root(path) or workspace.staging_path(path, project, task)
     )
+
+
+def worker_root(path, layout, project, task):
+    if layout is None:
+        return legacy_root(path)
+    return path == layout.staging(project, task)
 
 
 def entry(record):
@@ -102,7 +104,7 @@ def entry(record):
         valid_host(e.host)
         and files.project_name(e.project)
         and files.task_name(e.task)
-        and valid_root(e.staging_root)
+        and valid_root(e.staging_root, e.project, e.task)
         and files.artifact_name(e.name)
         and type(e.size) is int
         and 0 <= e.size <= files.MAX_BYTES
@@ -169,26 +171,8 @@ def load_plan(path, allowed_hosts):
     return plans
 
 
-@contextmanager
-def root_directory(path):
-    if not path.is_absolute() or path.anchor != "/" or ".." in path.parts:
-        raise ValueError("Unsafe operator path")
-    fd = os.open("/", files.DIR)
-    try:
-        for name in path.parts[1:]:
-            child = os.open(name, files.DIR, dir_fd=fd)
-            os.close(fd)
-            fd = child
-            info = os.fstat(fd)
-            if info.st_uid != 0 or info.st_mode & 0o022:
-                raise ValueError("Operator path is writable or untrusted")
-        yield fd
-    finally:
-        os.close(fd)
-
-
 def load_policy(path):
-    with root_directory(path.parent) as parent:
+    with workspace.root_directory(path.parent) as parent:
         fd = os.open(path.name, files.READ, dir_fd=parent)
         with os.fdopen(fd, "rb") as stream:
             info = os.fstat(fd)
@@ -199,7 +183,7 @@ def load_policy(path):
                 or info.st_mode & 0o7022
             ):
                 raise ValueError("Unsafe export policy file")
-            return policy(stream.read(WIRE_LIMIT + 1))
+            return worker_policy(stream.read(WIRE_LIMIT + 1), workspace.load())
 
 
 def policy(raw):
@@ -212,7 +196,7 @@ def policy(raw):
             or not valid_host(row["host"])
             or not files.project_name(row["project"])
             or not files.task_name(row["task"])
-            or not valid_root(row["staging_root"])
+            or not valid_root(row["staging_root"], row["project"], row["task"])
             or (alias is not None and row["host"] != alias)
         ):
             raise ValueError("Invalid worker task policy")
@@ -226,6 +210,16 @@ def policy(raw):
             raise ValueError("Overlapping or duplicate worker tasks")
         result[key] = root
     return result
+
+
+def worker_policy(raw, layout):
+    allowed = policy(raw)
+    if any(
+        not worker_root(root, layout, project, task)
+        for (_, project, task), root in allowed.items()
+    ):
+        raise ValueError("Worker policy root is outside the configured layout")
+    return allowed
 
 
 def serve(raw, allowed, gid, *, outbox=files.OUTBOX):

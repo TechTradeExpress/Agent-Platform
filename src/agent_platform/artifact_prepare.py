@@ -18,6 +18,7 @@ from . import artifact_operator as operator
 from . import artifact_pending_state as state
 from . import artifact_pull as pull
 from . import artifact_remote as remote
+from . import artifact_workspace as workspace
 
 POLICY_NAME = remote.POLICY.name
 CONFIG_NAME = "prepare-task.json"
@@ -53,11 +54,15 @@ class Configuration:
     staging_parent: str
     worktree_parent: str
 
-    def roots(self):
+    def roots(self, layout):
         raw_paths = (self.checkout, self.staging_parent, self.worktree_parent)
-        if not all(remote.valid_root(value) for value in raw_paths):
+        paths = tuple(workspace.canonical(value) for value in raw_paths)
+        if any(path is None for path in paths) or (
+            paths != layout.project_roots(self.project)
+            if layout
+            else not all(remote.legacy_root(path) for path in paths)
+        ):
             raise ValueError("Invalid trusted preparation roots")
-        paths = tuple(Path(value) for value in raw_paths)
         if (
             any(
                 a.is_relative_to(b) or b.is_relative_to(a)
@@ -74,9 +79,9 @@ class Configuration:
         return paths
 
 
-def candidate_policy(raw, mapping):
-    proposed = remote.policy(remote.encode("tasks", [mapping]))
-    existing = remote.policy(raw)
+def candidate_policy(raw, mapping, layout=None):
+    proposed = remote.worker_policy(remote.encode("tasks", [mapping]), layout)
+    existing = remote.worker_policy(raw, layout)
     key, root = next(iter(proposed.items()))
     if key in existing:
         if existing[key] != root:
@@ -85,7 +90,7 @@ def candidate_policy(raw, mapping):
     rows = remote.envelope(raw, "tasks", remote.PLAN_COUNT)
     row = {key: mapping[key] for key in ("host", "project", "task", "staging_root")}
     candidate = remote.encode("tasks", [*rows, row])
-    remote.policy(candidate)
+    remote.worker_policy(candidate, layout)
     return candidate
 
 
@@ -234,7 +239,8 @@ def coordinate(
     uid = os.getuid()
     if uid == 0:
         raise ValueError("Git preparation requires an unprivileged producer")
-    checkout, staging_parent, worktree_parent = config.roots()
+    layout = workspace.load()
+    checkout, staging_parent, worktree_parent = config.roots(layout)
     if (
         (alias, project, hostname()) != (config.alias, config.project, config.hostname)
         or not files.task_name(task)
@@ -275,7 +281,7 @@ def coordinate(
     ):
         require_managed_discovery(managed)
         raw = snapshot()
-        candidate = candidate_policy(raw, mapping)
+        candidate = candidate_policy(raw, mapping, layout)
         plan = dict(
             version=1,
             hostname=config.hostname,
@@ -364,7 +370,15 @@ def activate(
         raw, old = _active_policy(parent)
         if operator.sha(raw) != plan["old_policy_sha256"]:
             raise ValueError("Stale active policy")
-        candidate = candidate_policy(raw, plan["mapping"])
+        layout = workspace.load()
+        mapping = plan["mapping"]
+        candidate = candidate_policy(raw, mapping, layout)
+        if layout:
+            checkout, _, worktree_parent = layout.project_roots(mapping["project"])
+            if plan["checkout"] != str(checkout) or plan["worktree"] != str(
+                worktree_parent / mapping["task"]
+            ):
+                raise ValueError("Plan roots do not match the worker workspace")
         if operator.sha(candidate) != plan["new_policy_sha256"]:
             raise ValueError("Candidate differs from the approved policy")
         uid = plan["producer_uid"]

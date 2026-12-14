@@ -23,6 +23,7 @@ COMMON = (
     "artifact_export.py",
     "artifact_files.py",
     "artifact_remote.py",
+    "artifact_workspace.py",
 )
 CLIENT = COMMON + (
     "artifact_operator.py",
@@ -61,15 +62,21 @@ def inventory(role):
         entries = {"agent-artifact": (None, 0o755)}
         if role == "workstation":
             entries["agent-pull"] = (None, 0o755)
+        else:
+            entries["agent-export"] = (None, 0o755)
         modules = CLIENT
     entries.update({f"{package}/{name}": (SOURCE + name, 0o644) for name in modules})
     return entries
 
 
 def launcher(role, name):
-    module = "artifact_pull" if name == "agent-pull" else "artifact_operator"
+    module = {
+        "agent-pull": "artifact_pull",
+        "agent-artifact": "artifact_operator",
+        "agent-export": "artifact_export",
+    }[name]
     restriction = ""
-    if role == "producer":
+    if role == "producer" and name == "agent-artifact":
         restriction = (
             'if sys.argv[1:2] != ["declare"]:\n'
             '    sys.exit("Usage: agent-artifact declare ...")\n'

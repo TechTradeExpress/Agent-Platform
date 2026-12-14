@@ -8,9 +8,10 @@ import sys
 from pathlib import Path
 
 from . import artifact_files as files
+from . import artifact_workspace as workspace
 
 VERSION = "0.1.0+art03"
-SOURCE_ROOT = Path("/home/agentdev/projects")
+SOURCE_ROOT = workspace.LEGACY_ROOT
 
 
 class SourceMismatch(ValueError):
@@ -93,7 +94,7 @@ def main(argv=None):
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--issue", type=int)
     group.add_argument("--task", help="identyfikator bez prefiksu task-")
-    parser.add_argument("--source-root", type=Path, default=SOURCE_ROOT)
+    parser.add_argument("--source-root", type=Path)
     parser.add_argument("artifact", type=Path, help="ścieżka z plikiem .sha256 obok")
     args = parser.parse_args(argv)
     try:
@@ -101,9 +102,13 @@ def main(argv=None):
         if args.issue is not None and args.issue <= 0:
             raise ValueError("Numer Issue musi być dodatni")
         task = f"issue-{args.issue}" if args.issue is not None else f"task-{args.task}"
-        source_root = args.source_root.expanduser().absolute()
-        if not source_root.is_relative_to(SOURCE_ROOT):
-            raise ValueError("Katalog stagingu musi pozostać pod katalogiem projektów")
+        layout = workspace.load()
+        boundary = layout.staging(args.project, task) if layout else SOURCE_ROOT
+        source_root = (args.source_root or boundary).expanduser().absolute()
+        if (layout and source_root != boundary) or not source_root.is_relative_to(
+            boundary
+        ):
+            raise ValueError("Źródło poza dozwolonym katalogiem stagingu")
         dest, hashed, size, created = export(
             args.artifact,
             args.project,
