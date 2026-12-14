@@ -10,15 +10,15 @@ change policy or managed state, or authorize release or activation.
 | Bundle role | Entry points | Runtime destination |
 | --- | --- | --- |
 | workstation | `agent-pull`, `agent-artifact` | Dedicated operator-owned version directory |
-| producer | `agent-artifact declare` | Dedicated producer-owned version directory |
+| producer | `agent-artifact declare`, `agent-export` | Dedicated producer-owned version directory |
 | worker-export | `/usr/local/libexec/agent-platform-artifact-export` | `/usr/local/lib/agent-platform-artifact-runtime/agent_platform` |
 | worker-discovery | `/usr/local/libexec/agent-platform-artifact-discover` | `/usr/local/lib/agent-platform-artifact-discovery-runtime/agent_platform` |
 
-The producer's @agent-artifact@ launcher exposes declaration only.
-Its @agent-export@ launcher supports local export as agentdev using the
+The producer's `agent-artifact` launcher exposes declaration only.
+Its `agent-export` launcher supports local export as agentdev using the
 worker's trusted workspace layout. Install the producer role as a separately
 admitted, verified client bundle on the worker. Use
-@"$producer_dir/agent-export" --version@ after verification, then select that
+`"$producer_dir/agent-export" --version` after verification, then select that
 absolute launcher path for approved local exports. The producer bundle includes the
 shared dependencies imported by the ART-06 operator module. Neither worker
 bundle contains workstation modules. The worker wrappers come from the same
@@ -158,9 +158,12 @@ There is no automatic SSH deployment.
 
 ## Operator handoff
 
-For a separately enrolled synthetic task, the producer writes the declaration
+This example uses a separately enrolled synthetic task on a legacy layout.
+The producer writes the declaration
 after completing the payload and its ordinary basename-bound SHA256 sidecar.
 Use the approved version directories and the already configured workstation.
+On a configured worker, declare from its admitted task staging directory.
+[Configured local export and read-only pull](artifact-tools.md#configured-worker-example)
 
 ```sh
 "$producer_dir/agent-artifact" declare /home/agentdev/projects/demo/issue-42 review.md --write

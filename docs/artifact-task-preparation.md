@@ -17,9 +17,9 @@ reviewed, private configuration at `$XDG_CONFIG_HOME/agent-pull/prepare-task.jso
 the designated workstation's host inventory and independently verify the
 hostname and checkout. The directory must be 0700 and the file 0600.
 
-For a configured worker, set @checkout@ to @<workspace>/projects/<project>@,
-@staging_parent@ to @<workspace>/staging/<project>@, and @worktree_parent@ to
-@<workspace>/worktrees/<project>@. Prepare and readiness check these exact
+For a configured worker, set `checkout` to `<workspace>/projects/<project>`,
+`staging_parent` to `<workspace>/staging/<project>`, and `worktree_parent` to
+`<workspace>/worktrees/<project>`. Prepare and readiness check these exact
 paths against the fixed root-owned host configuration. The private preparation
 file does not override the worker layout or enroll tasks. Verify the data
 mount before preparing a task. The example below remains valid for a legacy

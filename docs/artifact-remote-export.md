@@ -13,7 +13,7 @@ artifact-tool boundary.
 
 One workstation may use legacy roots and configured roots on different SSH
 aliases. On a configured worker use the exact
-@<workspace>/staging/<project>/<task>@ in both the plan and the worker's
+`<workspace>/staging/<project>/<task>` in both the plan and the worker's
 independently approved policy. A workstation checks the path shape without
 reading the worker's workspace configuration. The worker checks its own
 root-owned configuration and exact enrollment before serving requests.
@@ -21,7 +21,7 @@ root-owned configuration and exact enrollment before serving requests.
 
 Write a private operator-owned `0600` file at
 `${XDG_CONFIG_HOME:-~/.config}/agent-pull/export-plan.json`, or select one
-with `--export-plan path`. This v1 example describes an empty payload with
+with `--export-plan path`. This v1 legacy-layout example describes an empty payload with
 its real test SHA256. Replace it with the independently reviewed archive or
 report size and digest for the exact case.
 

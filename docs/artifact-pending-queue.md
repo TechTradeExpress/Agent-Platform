@@ -8,7 +8,7 @@ worker checks authorization and those bytes again before publishing.
 
 ## Staging a declaration
 
-Configured workers use the exact @<workspace>/staging/<project>/<task>@ path.
+Configured workers use the exact `<workspace>/staging/<project>/<task>` path.
 Legacy workers keep their existing staging paths. Discovery uses only roots
 authorized by both the worker layout and the worker's task policy.
 [Worker filesystem contract](supervised-worker-filesystem.md)
