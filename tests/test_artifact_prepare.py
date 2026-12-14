@@ -11,6 +11,7 @@ from agent_platform import artifact_operator as operator
 from agent_platform import artifact_pending_state as state
 from agent_platform import artifact_prepare as preparation
 from agent_platform import artifact_remote as remote
+from agent_platform import artifact_workspace as workspace
 
 pytestmark = pytest.mark.skipif(
     os.getuid() == 0, reason="producer must be unprivileged"
@@ -18,13 +19,20 @@ pytestmark = pytest.mark.skipif(
 
 
 @pytest.fixture
-def lab(tmp_path, monkeypatch):
+def lab(tmp_path, monkeypatch, request):
     monkeypatch.setattr(exporter, "SOURCE_ROOT", tmp_path)
-    checkout, staging, worktrees, cfg, admin = (
-        tmp_path / name for name in ("repo", "staging", "worktrees", "cfg", "admin")
-    )
+    cfg, admin = tmp_path / "cfg", tmp_path / "admin"
+    if getattr(request, "param", False):
+        layout = workspace.Workspace(tmp_path / "data")
+        monkeypatch.setattr(workspace, "DATA", tmp_path)
+        monkeypatch.setattr(workspace, "load", lambda: layout)
+        checkout, staging, worktrees = layout.project_roots("demo")
+    else:
+        checkout, staging, worktrees = (
+            tmp_path / name for name in ("repo", "staging", "worktrees")
+        )
     for path in (checkout, staging, worktrees, cfg, admin):
-        path.mkdir(mode=0o700)
+        path.mkdir(mode=0o700, parents=True)
     git = preparation.git
     git(checkout, "init")
     git(checkout, "remote", "add", "origin", "https://github.com/Test/Demo.git")
@@ -106,6 +114,7 @@ def lab(tmp_path, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("lab", [False, True], indirect=True)
 def test_review_prepare_activate_declare_and_verify(lab):
     preview = lab.run()
     assert lab.run() == preview

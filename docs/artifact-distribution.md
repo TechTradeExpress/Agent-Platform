@@ -14,7 +14,12 @@ change policy or managed state, or authorize release or activation.
 | worker-export | `/usr/local/libexec/agent-platform-artifact-export` | `/usr/local/lib/agent-platform-artifact-runtime/agent_platform` |
 | worker-discovery | `/usr/local/libexec/agent-platform-artifact-discover` | `/usr/local/lib/agent-platform-artifact-discovery-runtime/agent_platform` |
 
-The producer launcher exposes declaration only. Its package includes the
+The producer's @agent-artifact@ launcher exposes declaration only.
+Its @agent-export@ launcher supports local export as agentdev using the
+worker's trusted workspace layout. Install the producer role as a separately
+admitted, verified client bundle on the worker. Use
+@"$producer_dir/agent-export" --version@ after verification, then select that
+absolute launcher path for approved local exports. The producer bundle includes the
 shared dependencies imported by the ART-06 operator module. Neither worker
 bundle contains workstation modules. The worker wrappers come from the same
 source blob and occupy independent paths and runtime trees.

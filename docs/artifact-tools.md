@@ -5,7 +5,9 @@
 workstation. The tools require Python 3.12 or newer and use the standard library.
 They have no dependency on Control Plane, Agent Platform runtime or GitHub
 Publisher. They are source-only entrypoints and are absent from both Debian role
-packages. Operator distribution requires separate approval.
+packages. The verified producer bundle supplies a fresh
+@agent-export@ installation. Operator distribution requires separate approval.
+[Offline artifact distribution](artifact-distribution.md)
 
 ## Publication and retrieval
 
@@ -26,7 +28,10 @@ size, verified SHA256, intended destination and exact export command. The
 operator runs export outside the coding sandbox as `agentdev` without sudo
 after approving the exact task and source. A verified identical replay
 reports `ALREADY_PUBLISHED`. A conflict or half-pair requires operator review.
-The source is retained.
+The source is retained. On a configured worker the task staging root is
+derived from the project and task. An explicit @--source-root@ must match it.
+Verify the data mount before starting.
+[Worker filesystem contract](supervised-worker-filesystem.md)
 
 For example, with `lab-east` and `lab-west` as operator-configured SSH aliases,
 the operator first publishes the approved file on the selected worker:
