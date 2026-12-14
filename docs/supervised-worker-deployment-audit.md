@@ -126,20 +126,42 @@ prerequisites and leaves DEV-AUTH admission a later explicit operation.
 | DEV-AUTH and sandbox | Launcher installs bounded Git config and wrapper PATH in inherited environment. The Git/gh executables remain native. A shell/tool invocation through a running App Server may see different context. | Missing DEV-AUTH launch binding. Reuse the exact Git/gh environment at the unprivileged selected invocation boundary, without changing issuer, token scope, sudoers or provider session. Test shell execution and supported approved path independently. |
 | Readiness | Source and package tests cover PATH priority, symlink/shim and in-place upgrades, fixed diagnostics, Git protocol and synthetic scope, no real signed-in Codex command execution in those fixtures. [DEV-AUTH tests][dev-auth-tests] | HAR-04 evidence and negative tests cover signed manifest and synthetic store lifecycle. No evidence here of a managed interactive launch, actual agentdev instruction load, credential inheritance, or approved tool invocation. [HAR-04 contract][claude-doc] |
 
-**PROPOSED common maintenance interface:** one operator-owned installation and
-maintenance runbook, with verify, install, upgrade, rollback and recover stages
-and explicit harness selection. For supervised Codex, accept a complete
-official operator-installed distribution verified against its reviewed vendor
-provenance and version. Keep the packaged pinned Codex installer as an optional
-verified route for its own release lock. For Claude, first reuse the existing
-offline signed-manifest backend and reviewed source/evidence installed in a
-trusted, operator-controlled location. Update backend/evidence as independently
-reviewed upstream release material, outside the mutable coding checkout.
-Any future package dispatcher must keep that release cadence independent of
-the role-package version and preserve the fail-closed allowlist and verification.
-Merely bundling a static new Claude lock would recreate the upgrade dependency.
-Use exact names of existing commands only when they exist. Neither CLI is
-selected, installed, logged into or updated by a coding session.
+**PROPOSED Worker installation interface:** the Worker must expose a coherent,
+package-owned operator entrypoint for both official harnesses, with explicit
+harness selection and verify, install, upgrade, rollback and recover stages.
+A common runbook documents this interface. The entrypoint may delegate to
+independently distributed and verified upstream installation components from
+a trusted operator-controlled location. Its verification and dispatch must
+bind the intended harness, version, backend, and reviewed release evidence.
+A new upstream release must be installable and verifiable without rebuilding
+or releasing the Worker package. No new command name or acquisition route has
+been approved by this audit.
+
+The optional packaged Codex provisioner retains its own reviewed lock.
+Supervised Codex continues to use the official executable selected by the
+actual agentdev PATH before DEV-AUTH adds wrappers. For Claude, reuse the
+verified HAR-04 offline backend and independently reviewed release evidence.
+The backend is **not packaged**. It maintains an internal managed store
+pointer, creates no public command link, and provides no PATH integration.
+HAR-04 rejects an existing Claude command in the supplied operator PATH or the
+system command directories. [Claude collision checks][claude-resolution]
+
+Installation and verification must record the intended executable path,
+resolved binary, version, and digest. At session launch, the supervised
+DEV-AUTH path must bind execution to that admitted executable and stop on
+drift, shadowing, ambiguous resolution or an unresolved install transaction.
+For Codex, check that the original agentdev PATH still selects the admitted
+entrypoint, preserving vendor shims, arguments, working directory and status.
+For Claude, prefer explicit absolute resolution of the verified managed
+binary under the HAR-04 store. Do not rely on a PATH link that the current
+installer neither creates nor accepts on subsequent checks. If a reviewed
+implementation chooses a managed command link instead, update collision
+handling narrowly to verify that exact owned link while continuing to reject
+foreign commands. Both official harnesses must be installed, independently
+verifiable and available through the intended supervised launch paths on
+each completed worker baseline before admission. Only one operator-selected
+harness is used per session. Installation grants neither provider login nor
+DEV-AUTH admission.
 
 ### Sandbox, approval and #249
 
@@ -196,6 +218,28 @@ empty or unrelated. The desired discovery flow requires absence of the
 default file on the **actual designated workstation**, verified while
 quiescent. No separate preview invocation or manual worker export belongs
 in the normal path. [Pull flow][pull]
+
+**Expected-result gap.** `selected_plan` distinguishes a missing
+plan from a valid plan with no selected entries. `run_exports` can also
+return no pins when discovery succeeds with an empty set, including when
+there is no producer declaration. `main` checks for missing output only for
+identities represented by its pins. If no rows match and no failure was
+recorded, `--all` prints an empty result and exits zero. An old outbox pair
+can also be retrieved when no independent expected digest was supplied.
+Thus a zero exit says nothing about whether an independently expected report
+was verified locally. [Plan and export flow][pull] [Inventory and empty-result branch][pull-main]
+
+**PROPOSED minimal integration:** carry an independently approved expected
+host, project, task, basename, size and SHA256 from the producer handoff
+into the single managed pull invocation. Bind that expectation to the
+existing discovery, export and retrieval checks where applicable. Require
+a verified local artifact and basename-bound checksum at the selected
+archive destination, including for an exact local replay. Report the exact
+destination and fail the expected-report handoff when the pair is absent,
+stale, mismatched or only partially copied. A narrow opt-in expected-result
+check in the existing integration is sufficient. Keep ordinary read-only
+pull, legacy plans and the intentional empty-success default compatible.
+No wire, privilege or CLI semantics change in this audit.
 
 1. **One task approval, one exact enrollment.** Capture host/project/task,
    baseline, checkout/worktree/staging and operator authority when assigning
@@ -285,30 +329,89 @@ source by separate root and user observations.
 | Preserve and admit hardware | Operator checks existing source, unpublished commits, reports and partial states before disconnecting old workers. Follow the [common template and mount contract][filesystem]. | Record original exact Git identities and recoverable backups, test recovery without rewriting linked-worktree metadata, verify one active identity per worker and the correct clone UUID/device. Wrong, missing or hidden mount stops before writes. |
 | Install reviewed bytes | Existing package/candidate verifier and AP-ART-DIST/1 build/verify/prepare/verify-installed. Perform actual installation only with exact operator admission. | Record role, version, source commit/tree, package and manifest digests, pinned repository/release proof, predecessor and rollback set. For ART record role/digest/source Git IDs, exact launcher paths, Python path/hash, module inventory and owner/modes. Verify commands in the intended workstation and agentdev environments, with absolute reviewed paths during drift remediation. |
 | Provision local worker | **PROPOSED** supervised profile. Existing Publisher provisioner is separate. | Verify identity/group/quiescence, mount and directory ownership, retained data and idempotent retry rules. Record redacted effective policy and custody status separately. Stop on conflicts or uncertain recovery. |
-| Maintain and admit harness | Existing optional Codex backend, supported HAR-04 source workflow for Claude under separate admission, and **PROPOSED** common supervised maintenance and Claude DEV-AUTH launch interface. | Record official release evidence/digest, selected command path and version, trusted store or explicit PATH selection, native startup/resume, instruction evidence, and distinct ordinary/approved tool observations. Repeat after toolchain or package drift. |
+| Maintain and admit harness | Existing optional Codex backend, supported HAR-04 source workflow for Claude under separate admission, and **PROPOSED** package-owned Worker install and maintenance entrypoint plus admitted Claude DEV-AUTH binding. | Record official release evidence/digest, selected command path and version, trusted store or explicit PATH selection, native startup/resume, instruction evidence, and distinct ordinary/approved tool observations. Repeat after toolchain or package drift. |
 | Admit report workflow | Existing ART role preparation and managed operator doctor/init, explicit task review, **PROPOSED** reviewed binding of task preparation to administrator activation. | Verify host key and wrapper provenance/effective rights, confirmed managed state and absent default plan, signed-off active policy digest, exact prepared worktree and staging identity, and producer handoff. No live action on unresolved state. |
 | Run a task and recover | Mode B remains local commit and review archive; the operator may later authorize managed report copy. Intended Mode A follows the normative task authorization, exact base, approved writer, native push and one Draft PR. | Record exact task/head/base and test evidence. Verify reported archive preimages and receipts. Stop at local handoff or Draft as applicable. Preserve partial effects and ask the operator for adjudication. Technical review and human merge remain separate. [Development policy][development] [Independent review][review] |
 
-The template contains Debian/system dependencies, cloud-init and guest agent,
-Worker package, verified artifact tools, development tools, official
-unauthenticated Codex distribution and the approved local users/groups and
-inert configuration. Claude installation can be staged using its reviewed
-contract after parity and separate admission. Exclude App keys/tokens,
-authenticated provider state, DEV-AUTH grants, ready directories containing
-tasks/reports and active or initialized historical Publisher state. Each clone
-requires independently verified hostname, machine identity, SSH host keys,
-disk identity/mount, provider auth, GitHub App identity, operator-held key
-custody and explicit admission. Cloning alone provides none of that proof.
+### Template construction, clone setup and admission
+
+Apply the sanitation, provenance and reproducibility contract in
+[AP-WB/0.1][template-contract] alongside the approved DEV-04 layout. Keep
+the following stages separate and obtain the applicable operator approval
+for each.
+
+1. **Clean base image.** Build from independently verified Debian media
+   rather than cloning the historical worker. Pin media signature/digest,
+   release/architecture, repositories and updates, packages, kernel,
+   recipe/tool versions, file/config manifest, source/lockfile and official
+   harness provenance. Retain the output image digest and SBOM. Rebuild
+   twice in independently approved disposable environments and compare
+   outputs under a declared deterministic content and metadata policy.
+2. **Template-safe installation and configuration.** Stage the OS and
+   standard dependencies, reviewed cloud-init/guest agent, inert Worker
+   package, verified artifact tools and development dependencies. Harness
+   bytes may be staged under an independently reviewed verified contract
+   without login. Include inert filesystem and identity specifications
+   for the clone installer, with no writes to the future persistent mount.
+   Inspect ownership and the closed manifest, build caches, alternate auth
+   locations, all backing image layers, snapshots and recovery surfaces.
+   Reject unverifiable parents or residue. Exclude machine identity,
+   SSH host keys and user SSH material, provider authentication and
+   session/cache state, secrets and tokens, task/worktree/report data,
+   DEV-AUTH grants, Publisher state and activation, shell history,
+   temporary files and credential-bearing logs or dumps. Use synthetic
+   residue checks and clean controls, without inspecting real secrets.
+3. **Individual clone identity.** Generate and verify unique machine ID,
+   hostname, SSH host keys and approved enrollment identity per clone.
+   Compare against the operator's inventory, including old and withdrawn
+   systems, before admitting any active peer.
+4. **Per-clone persistent disk.** Prepare an independent disk, verify its
+   actual backing device and distinct filesystem UUID, and confirm the
+   intended ext4 mount at /srv. Verify that workspace and outbox are on
+   that mount and not on hidden OS directories or unexpected submounts.
+5. **Clone-specific identity and filesystem provisioning.** After verifying
+   the actual clone identity and data mount, apply the supervised profile
+   to create or verify agentdev, its private group, agent-reports and the
+   configured workspace/outbox directories. This is the write-bearing
+   stage that the template cannot pre-approve. Complete and verify both
+   official harness installations on the clone before admission.
+6. **Authentication and credential admission.** The operator separately
+   admits provider authentication, worker-specific GitHub App identity,
+   private key custody and DEV-AUTH. Preserve all independent runtime,
+   Publisher and network/credential gates. The AP-WB product-runtime
+   isolation and launch gates remain separate from supervised development's
+   own sandbox, issuer and review requirements.
+
 Back up worktrees together with Git metadata and unpublished refs, staged and
 published pairs, enrollment/state evidence and exact origin paths. Use
 separate custody backups and preserve #249 and historical data. Keep
 rebuildable caches outside required restore. Avoid duplicate active hosts.
 
+### Capacity gate
+
+The approved configuration is 4 vCPU and 4096 MiB RAM per worker, with
+32 GiB system and 100 GiB persistent data disks. It is an allocation
+decision, not measured operational admission. Keep the
+[AP-WB conditional criteria][template-capacity]: reserve at least 4 GiB
+for the host **plus measured additional existing workload peak needs**,
+including guest overhead, ballooning and storage/network services, and
+require at least 25 percent guest headroom under the real suite and normal
+background load. Verify measured pool capacity, thin allocation and
+snapshot growth, backing-chain durability, backup/restore and latency,
+with an approved high-water margin and the historical candidate reserve of
+at least 20 percent pool free. Set bounded CPU, RAM, PID, disk, output and
+time budgets and stop thresholds before any separate workload rehearsal.
+Initially allow one task per worker and **at most one active task pool-wide**.
+Unmeasured sustained peaks, reserve breaches, OOM or sustained swap pressure
+block admission. No capacity measurements, benchmarks or VM operations were
+performed here.
+
 ## Dependency-ordered delivery slices and acceptance
 
 1. **Supervised bootstrap and installation manifest.** Establish the explicit
-   profile described above and a parameterized admit/verify checklist for
-   each role and clone. Build byte-reproducible role archives and exercise a
+   profile described above with distinct clean-image, template-safe, first-boot,
+   disk and clone-specific provisioning checks for each role and clone. Build
+   byte-reproducible role archives and exercise a
    fresh Debian 13 disposable worker without precooked agentdev/groups or
    Publisher journals. Demonstrate absent identities created, compatible
    identities reused, collision and NSS/UID/GID/home failures, no privilege
@@ -317,11 +420,15 @@ rebuildable caches outside required restore. Avoid duplicate active hosts.
    restore using safe paths, and no secret-bearing package state. Record
    memory peaks, swap/pressure, OOM status and elapsed time during install,
    package/build tests, one realistic work session and report transfer at the
-   approved 4 GiB. If workload fit is unproven, record UNKNOWN and obtain an
-   admission decision; no RAM claim follows from the VM spec.
+   approved 4 GiB under separate authorization. Evaluate AP-WB host, guest,
+   storage and pool-wide concurrency thresholds before admission. Unproven
+   workload fit remains UNKNOWN.
 2. **Harness maintenance and DEV-AUTH parity.** Depends on slice 1 for live
-   admission. Test both independent install/verify/update/rollback/recover
-   flows with reviewed assets/negative evidence, controlled resolution and
+   admission. Provide the package-owned operator interface and test both
+   install/verify/update/rollback/recover flows with independently released,
+   reviewed assets and negative evidence. Verify both are present before
+   admission, resolve the admitted executable for each harness, and prove
+   upstream upgrades without replacing the Worker package. Require
    no auto-login, background updates or unapproved repairs. Exercise
    synthetic PATH shim and actual staged package inventory, same-entrypoint
    upgrade, wrong identity, retained rollback, inherited Git config,
@@ -344,8 +451,12 @@ rebuildable caches outside required restore. Avoid duplicate active hosts.
    incompleteness. Prove normal declaration and one managed invocation,
    correct controlling-TTY approval and receipt, verified retrieval, replay
    and no-overwrite, checksum/size failures, multi-host mixed eligible
-   configurations and ordinary read-only modes doing zero exports. Rehearse
-   loss, partial failure, wrong host key/peer and component rollback in
+   configurations and ordinary read-only modes doing zero exports. Test an
+   absent declaration, empty discovery, missing expected file, stale existing
+   artifact, partial transfer and exact replay against an independently pinned
+   expected identity/size/SHA256 and the verified local destination. Preserve
+   the default empty-success behavior when there is no expected-result check.
+   Rehearse lost receipts, wrong host key/peer and component rollback in
    disposable contexts. Negative tests must preserve unresolved state.
    Separately admit a worker01 synthetic live transfer from WSL, independently
    check effective rights and exact bytes/receipts, close its recovery evidence,
@@ -364,8 +475,8 @@ cannot substitute for those later operator-admitted measurements.
   pre-existing account rules and custody receipt. Retain the current
   `ap-publisher` exact custody contract unless a separately reviewed change
   is required by real host evidence.
-- Confirm the independent Claude tool/evidence delivery under administrator
-  custody and the concrete approved versions for both harnesses. The existing
+- Confirm the package-owned interface, its independently verified backend
+  delivery contract and the concrete approved versions for both harnesses. The existing
   optional Codex package pin and the reviewed Claude source lock stay valid
   only for their own scopes. A package version or reported binary name alone
   cannot establish provenance.
@@ -418,3 +529,7 @@ cannot substitute for those later operator-admitted measurements.
 [p1-doc]: https://github.com/TechTradeExpress/Agent-Platform/blob/58e1cca7c9cd98303629ce9b3eba60d148aa9371/docs/worker-provisioning.md#L42-L53
 [prepare-tests]: https://github.com/TechTradeExpress/Agent-Platform/blob/58e1cca7c9cd98303629ce9b3eba60d148aa9371/tests/test_artifact_prepare.py#L118-L176
 [pull-tests]: https://github.com/TechTradeExpress/Agent-Platform/blob/58e1cca7c9cd98303629ce9b3eba60d148aa9371/tests/test_artifact_pending_pull.py#L183-L349
+[claude-resolution]: https://github.com/TechTradeExpress/Agent-Platform/blob/58e1cca7c9cd98303629ce9b3eba60d148aa9371/provisioning/claude_upstream.py#L575-L597
+[pull-main]: https://github.com/TechTradeExpress/Agent-Platform/blob/58e1cca7c9cd98303629ce9b3eba60d148aa9371/src/agent_platform/artifact_pull.py#L594-L651
+[template-contract]: https://github.com/TechTradeExpress/Agent-Platform/blob/58e1cca7c9cd98303629ce9b3eba60d148aa9371/docs/worker-inventory-and-template.md#L176-L230
+[template-capacity]: https://github.com/TechTradeExpress/Agent-Platform/blob/58e1cca7c9cd98303629ce9b3eba60d148aa9371/docs/worker-inventory-and-template.md#L277-L320
